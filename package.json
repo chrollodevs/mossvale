@@ -1,0 +1,22 @@
+{
+  "name": "qlab",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10 <11"
+  },
+  "scripts": {
+    "dev:client": "pnpm --filter @qlab/client dev",
+    "dev:server": "pnpm --filter @qlab/server dev",
+    "typecheck": "pnpm --filter @qlab/shared typecheck && pnpm --filter @qlab/server typecheck && pnpm --filter @qlab/client typecheck",
+    "build": "pnpm --filter @qlab/shared build && pnpm --filter @qlab/server build && pnpm --filter @qlab/client build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}
+
