@@ -447,7 +447,7 @@ export function extractPackSubTextures(scene: Phaser.Scene): void {
   sliceSubTexture(scene, "pack-brown-mineral", "pack-rocks", 32, 16, 32, 36);
   sliceSubTexture(scene, "pack-mushroom-cluster", "pack-vegetation", 0, 320, 32, 32);
   sliceSubTexture(scene, "weapon-ashwood_staff", "pack-weapons-wood", 96, 20, 16, 44);
-  sliceSubTexture(scene, "weapon-creekstone_spear", "pack-weapons-wood", 56, 0, 16, 48);
+  sliceSubTexture(scene, "weapon-creekstone_spear", "pack-weapons-wood", 64, 0, 16, 48);
   sliceSubTexture(scene, "weapon-bonebound_blade", "pack-weapons-bone", 0, 0, 16, 48);
   // Crystal-honed Quartz Edge sliced from Wood/Sword with luminous blue-steel edge
   if (!scene.textures.exists("weapon-quartz_edge") && scene.textures.exists("pack-weapons-wood")) {

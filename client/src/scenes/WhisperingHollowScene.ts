@@ -71,6 +71,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
   private northernCacheOpened = false;
   private easternCacheOpened = false;
   private bossHoardOpened = false;
+  private ivoCampSearched = false;
 
   constructor() {
     super(WhisperingHollowScene.KEY);
@@ -258,6 +259,32 @@ export class WhisperingHollowScene extends Phaser.Scene {
           },
         },
         {
+          position: this.createIvoCampProp(430, 615),
+          action: "Inspect Cold Campfire",
+          priority: 2,
+          interact: () => {
+            const firstSearch = !this.ivoCampSearched;
+            this.ivoCampSearched = true;
+            this.launchData.hud.showDialogue(
+              "Surveyor's Cold Campfire",
+              [
+                "A neat ring of creekstones around cold ash. Beside it sits a tin of Briarwood mint tea and half a stick of Pella's red chalk.",
+                "Ivo camped here beside the Crystal Spring before heading east toward the Echoing Cairn—and left a spare healing salve tucked under a flat slate.",
+              ],
+              () => {
+                if (firstSearch) {
+                  this.launchData.inventory.add("herbal_salve", 1);
+                  this.launchData.gameAudio.playPickup();
+                  this.launchData.hud.showNotice(
+                    "Found Ivo's spare Herbal Salve (+1 Herbal Salve)",
+                  );
+                  this.launchData.onSave();
+                }
+              },
+            );
+          },
+        },
+        {
           position: { x: 46, y: 420 },
           action: "Return to Mossvale",
           priority: 2,
@@ -318,6 +345,11 @@ export class WhisperingHollowScene extends Phaser.Scene {
       if (inputEnabled && !this.gromtharChallenged && distToBoss <= 215) {
         this.gromtharChallenged = true;
         this.launchData.hud.setInteractionPrompt(null);
+        if (!this.launchData.storyChapter.hasEvent("encountered-boss-gromthar")) {
+          this.launchData.storyChapter.record("encountered-boss-gromthar");
+          this.launchData.gameAudio.playCharacterVoice("boss");
+          this.launchData.onSave();
+        }
         this.launchData.hud.showDialogue(
           "Gromthar · Chief of the Hollow",
           [
@@ -445,6 +477,24 @@ export class WhisperingHollowScene extends Phaser.Scene {
     return { x, y };
   }
 
+  private createIvoCampProp(x: number, y: number): { x: number; y: number } {
+    createPixelTexture(this, "hollow-ivo-camp", 20, 16, (ctx) => {
+      ctx.fillStyle = "#525c61";
+      ctx.fillRect(3, 5, 14, 7);
+      ctx.fillStyle = "#2b3033";
+      ctx.fillRect(6, 7, 8, 4);
+      ctx.fillStyle = "#8a9499";
+      ctx.fillRect(7, 8, 5, 2);
+      // Red chalk stub & tea tin
+      ctx.fillStyle = "#c95b49";
+      ctx.fillRect(15, 10, 3, 2);
+      ctx.fillStyle = "#c9b37e";
+      ctx.fillRect(2, 9, 3, 3);
+    });
+    this.add.image(x, y, "hollow-ivo-camp").setDepth(y);
+    return { x, y };
+  }
+
   private emitCairnResonance(): void {
     [0x6ce5ff, 0xe6c778].forEach((color, idx) => {
       const ring = this.add.circle(980, 390, 10, color, 0);
@@ -464,57 +514,126 @@ export class WhisperingHollowScene extends Phaser.Scene {
 
   private createGround(): void {
     createPixelTexture(this, "hollow-ground", WORLD_WIDTH, WORLD_HEIGHT, (ctx) => {
-      ctx.fillStyle = "#2d4943";
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#243d38";
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
+      // Subtle mossy forest floor variation & twilight grass blades
       for (let y = 0; y < WORLD_HEIGHT; y += 8) {
         for (let x = 0; x < WORLD_WIDTH; x += 8) {
-          const seed = ((x * 31 + y * 17) >>> 0) % 11;
-          if (seed < 3) {
-            ctx.fillStyle = "#34544c";
+          const seed = ((x * 31 + y * 17) >>> 0) % 13;
+          if (seed < 4) {
+            ctx.fillStyle = "#2b4942";
             ctx.fillRect(x, y, 8, 8);
           } else if (seed === 7) {
-            ctx.fillStyle = "#27403b";
+            ctx.fillStyle = "#1f3530";
             ctx.fillRect(x, y, 6, 6);
+          } else if (seed === 11) {
+            ctx.fillStyle = "#33544b";
+            ctx.fillRect(x + 2, y + 2, 3, 3);
           }
         }
       }
 
-      // Organic winding stone-and-moss trail + Northern Alcove spur
-      ctx.fillStyle = "#485d57";
-      ctx.fillRect(0, 396, 460, 48);
-      ctx.fillRect(420, 340, 260, 56);
-      ctx.fillRect(640, 340, 380, 64);
-      ctx.fillRect(520, 190, 68, 170);
+      const TILE = 16;
+      const hash = (tx: number, ty: number): number =>
+        ((tx * 73856093) ^ (ty * 19349663)) >>> 0;
 
-      // Organic multi-lobed Crystal Spring in the south-center
-      ctx.fillStyle = "#3f635e";
-      ctx.fillRect(474, 526, 282, 166);
-      ctx.fillStyle = "#2b5c63";
-      ctx.fillRect(490, 540, 250, 140);
-      ctx.fillRect(535, 518, 160, 180);
-      ctx.fillStyle = "#488e94";
-      ctx.fillRect(506, 554, 218, 112);
-      ctx.fillRect(548, 532, 134, 152);
-      ctx.fillStyle = "#7cc7c4";
-      ctx.fillRect(530, 580, 42, 4);
-      ctx.fillRect(610, 620, 56, 4);
-      ctx.fillRect(575, 556, 36, 3);
+      // 1. Stamp Pixel Crawler Floors_Tiles cobblestone/packed-earth footpaths with rounded edges
+      const isTrailTile = (tx: number, ty: number): boolean => {
+        // West entrance path -> central fork
+        if (tx >= 0 && tx < 432 && ty >= 384 && ty < 448) return true;
+        // Central approach -> Echoing Cairn Sanctum
+        if (tx >= 400 && tx < 864 && ty >= 336 && ty < 400) return true;
+        // Northern Alcove spur
+        if (tx >= 528 && tx < 592 && ty >= 224 && ty < 352) return true;
+        // Southern Crystal Spring spur
+        if (tx >= 448 && tx < 512 && ty >= 400 && ty < 560) return true;
+        // East-south descent from Cairn toward Gromthar's clearing
+        if (tx >= 960 && tx < 1040 && ty >= 448 && ty < 608) return true;
+        return false;
+      };
 
-      // Stamp Pixel Crawler Dungeon_Tiles flagstones around the Echoing Cairn & Northern Alcove
+      if (this.textures.exists("pack-floors-tiles")) {
+        const floorImg = this.textures.get("pack-floors-tiles").getSourceImage();
+        if (floorImg instanceof HTMLImageElement || floorImg instanceof HTMLCanvasElement) {
+          for (let ty = 0; ty < WORLD_HEIGHT; ty += TILE) {
+            for (let tx = 0; tx < WORLD_WIDTH; tx += TILE) {
+              if (!isTrailTile(tx, ty)) continue;
+              const hasN = isTrailTile(tx, ty - TILE);
+              const hasS = isTrailTile(tx, ty + TILE);
+              const hasW = isTrailTile(tx - TILE, ty);
+              const hasE = isTrailTile(tx + TILE, ty);
+              const s = hash(tx, ty);
+              let bx = s % 2 === 0 ? 256 : 272;
+              let by = s % 3 === 0 ? 32 : 16;
+              if (!hasN && !hasW) { bx = 128; by = 48; }
+              else if (!hasN && !hasE) { bx = 96; by = 48; }
+              else if (!hasS && !hasW) { bx = 128; by = 16; }
+              else if (!hasS && !hasE) { bx = 96; by = 16; }
+              else if (!hasN) { bx = s % 2 === 0 ? 112 : 128; by = 64; }
+              else if (!hasS) { bx = s % 2 === 0 ? 112 : 96; by = 0; }
+              else if (!hasW && tx > 0) { bx = 144; by = s % 2 === 0 ? 16 : 32; }
+              else if (!hasE) { bx = 80; by = s % 2 === 0 ? 16 : 32; }
+              ctx.globalAlpha = 0.72;
+              ctx.drawImage(floorImg, bx, by, TILE, TILE, tx, ty, TILE, TILE);
+              ctx.globalAlpha = 1;
+            }
+          }
+        }
+      }
+
+      // 2. Stamp Crystal Spring with Pixel Crawler Water_tiles (organic multi-lobed shape)
+      const isSpringTile = (tx: number, ty: number): boolean => {
+        const cx = (tx + 8 - 615) / 118;
+        const cy = (ty + 8 - 605) / 68;
+        return cx * cx + cy * cy <= 1.0;
+      };
+      if (this.textures.exists("pack-water-tiles")) {
+        const wImg = this.textures.get("pack-water-tiles").getSourceImage();
+        if (wImg instanceof HTMLImageElement || wImg instanceof HTMLCanvasElement) {
+          for (let ty = 512; ty < 704; ty += TILE) {
+            for (let tx = 464; tx < 768; tx += TILE) {
+              if (!isSpringTile(tx, ty)) continue;
+              const hasN = isSpringTile(tx, ty - TILE);
+              const hasS = isSpringTile(tx, ty + TILE);
+              const hasW = isSpringTile(tx - TILE, ty);
+              const hasE = isSpringTile(tx + TILE, ty);
+              const isEdge = !hasN || !hasS || !hasW || !hasE;
+              const wx = isEdge ? 16 : 32;
+              const wy = isEdge ? 16 : 32;
+              ctx.drawImage(wImg, wx, wy, TILE, TILE, tx, ty, TILE, TILE);
+            }
+          }
+        }
+      }
+
+      // 3. Stamp Pixel Crawler Dungeon_Tiles flagstones across Northern Alcove, Echoing Cairn, and Gromthar's Dais
       if (this.textures.exists("pack-dungeon-tiles")) {
         const dImg = this.textures.get("pack-dungeon-tiles").getSourceImage();
         if (dImg instanceof HTMLImageElement || dImg instanceof HTMLCanvasElement) {
-          ctx.imageSmoothingEnabled = false;
-          for (let ty = 288; ty < 464; ty += 16) {
-            for (let tx = 864; tx < 1088; tx += 16) {
-              const sx = ((tx + ty) / 16) % 2 === 0 ? 64 : 80;
-              ctx.drawImage(dImg, sx, 16, 16, 16, tx, ty, 16, 16);
+          // Echoing Cairn Sanctum
+          for (let ty = 272; ty < 464; ty += TILE) {
+            for (let tx = 848; tx < 1104; tx += TILE) {
+              const s = hash(tx, ty);
+              const sx = s % 5 === 0 ? 96 : s % 2 === 0 ? 64 : 80;
+              const sy = s % 7 === 0 ? 32 : 16;
+              ctx.drawImage(dImg, sx, sy, TILE, TILE, tx, ty, TILE, TILE);
             }
           }
-          for (let ty = 160; ty < 224; ty += 16) {
-            for (let tx = 512; tx < 608; tx += 16) {
-              ctx.drawImage(dImg, 64, 16, 16, 16, tx, ty, 16, 16);
+          // Northern Alcove ruin floor
+          for (let ty = 160; ty < 240; ty += TILE) {
+            for (let tx = 512; tx < 624; tx += TILE) {
+              const sx = ((tx + ty) / TILE) % 2 === 0 ? 64 : 80;
+              ctx.drawImage(dImg, sx, 16, TILE, TILE, tx, ty, TILE, TILE);
+            }
+          }
+          // Gromthar's southern stone dais
+          for (let ty = 576; ty < 688; ty += TILE) {
+            for (let tx = 960; tx < 1152; tx += TILE) {
+              const s = hash(tx, ty);
+              const sx = s % 3 === 0 ? 80 : 64;
+              ctx.drawImage(dImg, sx, 16, TILE, TILE, tx, ty, TILE, TILE);
             }
           }
         }
@@ -615,12 +734,47 @@ export class WhisperingHollowScene extends Phaser.Scene {
         [430, 460, "pack-purple-flower"],
         [680, 280, "pack-mushroom-cluster"],
         [790, 560, "pack-purple-flower"],
+        [495, 550, "pack-cattails"],
+        [725, 620, "pack-cattails"],
+        [520, 665, "pack-blue-flower"],
+        [360, 250, "pack-fern-herb"],
+        [820, 260, "pack-mushroom-cluster"],
+        [910, 645, "pack-blue-flower"],
       ].forEach(([fx, fy, key]) => {
-        if (typeof fx === "number" && typeof fy === "number" && typeof key === "string") {
+        if (
+          typeof fx === "number" &&
+          typeof fy === "number" &&
+          typeof key === "string" &&
+          this.textures.exists(key)
+        ) {
           this.add.image(fx, fy, key).setOrigin(0.5, 0.88).setDepth(fy);
         }
       });
     }
+
+    // Boulders & rocky outcrops framing the Hollow's clearings
+    [
+      [390, 315, "pack-boulder-grey"],
+      [755, 420, "pack-rock-grey"],
+      [485, 195, "pack-boulder-grey"],
+      [855, 565, "pack-boulder-grey"],
+    ].forEach(([rx, ry, key]) => {
+      if (
+        typeof rx === "number" &&
+        typeof ry === "number" &&
+        typeof key === "string" &&
+        this.textures.exists(key)
+      ) {
+        this.add
+          .image(rx, ry, key)
+          .setOrigin(0.5, 0.88)
+          .setTint(0x9fb8b3)
+          .setDepth(ry);
+        const rockCol = this.add.rectangle(rx, ry - 6, 22, 14, 0, 0).setVisible(false);
+        this.physics.add.existing(rockCol, true);
+        blockers.add(rockCol);
+      }
+    });
 
     [
       [880, 290],

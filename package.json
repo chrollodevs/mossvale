@@ -12,7 +12,7 @@
     "dev:server": "pnpm --filter @qlab/server dev",
     "typecheck": "pnpm --filter @qlab/shared typecheck && pnpm --filter @qlab/server typecheck && pnpm --filter @qlab/client typecheck",
     "build": "pnpm --filter @qlab/shared build && pnpm --filter @qlab/server build && pnpm --filter @qlab/client build",
-    "test": "node --import tsx --test --test-reporter=tap tests/EnvironmentMotion.test.ts tests/ExplorerAppearance.test.ts tests/Inventory.test.ts tests/CharacterProfile.test.ts tests/StoryChapter.test.ts"
+    "test": "node --import tsx --test --test-reporter=tap tests/AudioSystem.test.ts tests/CharacterProfile.test.ts tests/CombatAndCrafting.test.ts tests/EnvironmentMotion.test.ts tests/ExplorerAppearance.test.ts tests/Inventory.test.ts tests/StoryChapter.test.ts tests/StoryDialogue.test.ts tests/WorldSystems.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

@@ -80,3 +80,11 @@ test("Mossvale soundtrack library includes all 6 unique tracks with zone assignm
   assert.equal(combat.length, 1);
   assert.equal(boss.length, 1);
 });
+
+test("character and boss vocalizations resolve to public sfx asset paths", async () => {
+  const { CHARACTER_VOICE_PATHS } = await import("../client/src/audio/GameAudioController");
+  assert.equal(CHARACTER_VOICE_PATHS.bram, "/audio/sfx/voice-bram.mp3");
+  assert.equal(CHARACTER_VOICE_PATHS.jessie, "/audio/sfx/voice-jessie.mp3");
+  assert.equal(CHARACTER_VOICE_PATHS.tavi, "/audio/sfx/voice-tavi.mp3");
+  assert.equal(CHARACTER_VOICE_PATHS.boss, "/audio/sfx/voice-boss.mp3");
+});

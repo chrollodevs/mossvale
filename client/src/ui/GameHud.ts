@@ -65,6 +65,7 @@ const HUD_MARKUP = `
       </div>
       <div class="quest-tracker-body" data-quest-body>
         <h2 data-quest-title></h2>
+        <ul class="quest-completed-log" data-quest-log hidden></ul>
         <p data-quest-objective></p>
         <p class="quest-optional" data-quest-optional></p>
       </div>
@@ -251,6 +252,7 @@ export class GameHud {
   private readonly questToggleButton: HTMLButtonElement;
   private readonly questProgress: HTMLElement;
   private readonly questTitle: HTMLElement;
+  private readonly questLog: HTMLElement;
   private readonly questObjective: HTMLElement;
   private readonly questOptional: HTMLElement;
   private readonly characterCreator: HTMLElement;
@@ -390,6 +392,8 @@ export class GameHud {
       this.getRequiredElement<HTMLElement>("[data-quest-progress]");
     this.questTitle =
       this.getRequiredElement<HTMLElement>("[data-quest-title]");
+    this.questLog =
+      this.getRequiredElement<HTMLElement>("[data-quest-log]");
     this.questObjective =
       this.getRequiredElement<HTMLElement>("[data-quest-objective]");
     this.questOptional =
@@ -658,6 +662,19 @@ export class GameHud {
       snapshot.objective?.description ??
       snapshot.nextChapterTeaser ??
       "Mossvale's folded mile is steady for now.";
+
+    const recentCompleted = snapshot.completedLog.slice(-2);
+    this.questLog.replaceChildren();
+    if (recentCompleted.length > 0) {
+      for (const entry of recentCompleted) {
+        const li = document.createElement("li");
+        li.textContent = `✓ ${entry}`;
+        this.questLog.appendChild(li);
+      }
+      this.questLog.hidden = false;
+    } else {
+      this.questLog.hidden = true;
+    }
 
     const completedClues = snapshot.optionalObjectives.filter((o) => o.complete);
     const nextClue = snapshot.optionalObjectives.find((o) => !o.complete);

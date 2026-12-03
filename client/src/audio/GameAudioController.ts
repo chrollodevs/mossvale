@@ -104,6 +104,18 @@ const SOUND_EFFECTS: Record<SoundEffectName, readonly Tone[]> = {
   ],
 };
 
+export type CharacterVoiceId = "bram" | "jessie" | "tavi" | "boss";
+
+const BASE_AUDIO_URL =
+  (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
+
+export const CHARACTER_VOICE_PATHS: Record<CharacterVoiceId, string> = {
+  bram: `${BASE_AUDIO_URL}audio/sfx/voice-bram.mp3`,
+  jessie: `${BASE_AUDIO_URL}audio/sfx/voice-jessie.mp3`,
+  tavi: `${BASE_AUDIO_URL}audio/sfx/voice-tavi.mp3`,
+  boss: `${BASE_AUDIO_URL}audio/sfx/voice-boss.mp3`,
+};
+
 export class GameAudioController {
   private context: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -111,6 +123,8 @@ export class GameAudioController {
   private rainGain: GainNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
   private stepNoiseBuffer: AudioBuffer | null = null;
+  private readonly voiceElements = new Map<CharacterVoiceId, HTMLAudioElement>();
+  private activeVoice: { id: CharacterVoiceId; audio: HTMLAudioElement } | null = null;
   private readonly pendingEffects: SoundEffectName[] = [];
   private readonly listeners = new Set<SfxListener>();
   private enabled: boolean;
@@ -210,6 +224,7 @@ export class GameAudioController {
       this.pendingEffects.length = 0;
     }
     this.syncMasterGain();
+    this.syncActiveVoiceVolume();
     this.updateRainGain();
     this.notify();
   }
@@ -218,6 +233,7 @@ export class GameAudioController {
     this.volume = Math.min(1, Math.max(0, Math.round(volume * 100) / 100));
     saveAudioSettings({ sfxVolume: this.volume });
     this.syncMasterGain();
+    this.syncActiveVoiceVolume();
     this.notify();
   }
 
@@ -418,10 +434,67 @@ export class GameAudioController {
     this.play("sprout");
   }
 
+  playCharacterVoice(voiceId: CharacterVoiceId): void {
+    if (!this.enabled || this.disposed || typeof Audio === "undefined") {
+      return;
+    }
+
+    if (this.activeVoice !== null && !this.activeVoice.audio.ended && !this.activeVoice.audio.paused) {
+      if (this.activeVoice.id === voiceId) {
+        return;
+      }
+      this.activeVoice.audio.pause();
+      this.activeVoice.audio.currentTime = 0;
+      this.activeVoice = null;
+    }
+
+    let audio = this.voiceElements.get(voiceId);
+    if (audio === undefined) {
+      audio = new Audio(CHARACTER_VOICE_PATHS[voiceId]);
+      audio.preload = "auto";
+      this.voiceElements.set(voiceId, audio);
+    }
+
+    const voiceScale = voiceId === "boss" ? 0.85 : 0.72;
+    audio.volume = Math.min(1, Math.max(0, this.volume * voiceScale));
+    audio.currentTime = 0;
+    this.activeVoice = { id: voiceId, audio };
+
+    void audio.play().catch((error: unknown) => {
+      if (this.activeVoice?.audio === audio) {
+        this.activeVoice = null;
+      }
+      this.reportFailure(error);
+    });
+  }
+
+  private syncActiveVoiceVolume(): void {
+    if (this.activeVoice === null) {
+      return;
+    }
+    if (!this.enabled) {
+      this.activeVoice.audio.pause();
+      this.activeVoice.audio.currentTime = 0;
+      this.activeVoice = null;
+      return;
+    }
+    const voiceScale = this.activeVoice.id === "boss" ? 0.85 : 0.72;
+    this.activeVoice.audio.volume = Math.min(1, Math.max(0, this.volume * voiceScale));
+  }
+
   dispose(): void {
     this.disposed = true;
     this.pendingEffects.length = 0;
     this.listeners.clear();
+    if (this.activeVoice !== null) {
+      this.activeVoice.audio.pause();
+      this.activeVoice = null;
+    }
+    this.voiceElements.forEach((audio) => {
+      audio.pause();
+      audio.src = "";
+    });
+    this.voiceElements.clear();
     if (this.rainSource !== null) {
       try {
         this.rainSource.stop();

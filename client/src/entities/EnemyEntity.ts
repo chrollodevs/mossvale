@@ -28,14 +28,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   scout: {
     label: "Hollow Scout",
     tier: "common",
-    maxHp: 75,
-    speed: 72,
-    damage: 11,
+    maxHp: 115,
+    speed: 74,
+    damage: 12,
     aggroRadius: 195,
     leashRadius: 340,
     attackRadius: 40,
     attackCooldownMs: 1150,
-    windupMs: 300,
+    windupMs: 360,
     scale: 1.75,
     idleAnim: "skeleton-base-idle",
     runAnim: "skeleton-base-run",
@@ -46,14 +46,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   stalker: {
     label: "Hollow Stalker",
     tier: "strong",
-    maxHp: 105,
-    speed: 96,
-    damage: 15,
+    maxHp: 155,
+    speed: 100,
+    damage: 16,
     aggroRadius: 230,
     leashRadius: 360,
     attackRadius: 44,
-    attackCooldownMs: 920,
-    windupMs: 260,
+    attackCooldownMs: 960,
+    windupMs: 320,
     scale: 1.75,
     idleAnim: "skeleton-rogue-idle",
     runAnim: "skeleton-rogue-run",
@@ -67,14 +67,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   warden: {
     label: "Ruin Warden",
     tier: "elite",
-    maxHp: 240,
-    speed: 64,
+    maxHp: 320,
+    speed: 66,
     damage: 22,
     aggroRadius: 220,
     leashRadius: 320,
     attackRadius: 52,
     attackCooldownMs: 1350,
-    windupMs: 420,
+    windupMs: 460,
     scale: 2.0,
     idleAnim: "skeleton-warrior-idle",
     runAnim: "skeleton-warrior-run",
@@ -83,19 +83,20 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
     loot: [
       { itemId: "warden_seal", quantity: 1 },
       { itemId: "bone_shard", quantity: 3 },
+      { itemId: "creekstone", quantity: 2 },
     ],
   },
   mage: {
     label: "Hollow Arcanist",
     tier: "strong",
-    maxHp: 185,
+    maxHp: 200,
     speed: 70,
     damage: 18,
     aggroRadius: 255,
     leashRadius: 360,
     attackRadius: 205,
     attackCooldownMs: 1450,
-    windupMs: 420,
+    windupMs: 460,
     ranged: true,
     scale: 1.8,
     idleAnim: "skeleton-mage-idle",
@@ -110,14 +111,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   orc_raider: {
     label: "Hollow Brute",
     tier: "strong",
-    maxHp: 220,
+    maxHp: 260,
     speed: 78,
-    damage: 18,
+    damage: 19,
     aggroRadius: 230,
     leashRadius: 360,
     attackRadius: 48,
-    attackCooldownMs: 1120,
-    windupMs: 420,
+    attackCooldownMs: 1180,
+    windupMs: 460,
     scale: 1.85,
     idleAnim: "orc-base-idle",
     runAnim: "orc-base-run",
@@ -131,14 +132,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   orc_rogue: {
     label: "Briar Stalker",
     tier: "strong",
-    maxHp: 175,
+    maxHp: 210,
     speed: 106,
-    damage: 17,
+    damage: 18,
     aggroRadius: 250,
     leashRadius: 370,
     attackRadius: 42,
-    attackCooldownMs: 880,
-    windupMs: 280,
+    attackCooldownMs: 920,
+    windupMs: 320,
     scale: 1.75,
     idleAnim: "orc-rogue-idle",
     runAnim: "orc-rogue-run",
@@ -146,19 +147,20 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
     idleTexture: "orc-rogue-idle",
     loot: [
       { itemId: "raw_meat", quantity: 1 },
-      { itemId: "creekstone", quantity: 2 },
+      { itemId: "meadow_herb", quantity: 1 },
+      { itemId: "creekstone", quantity: 1 },
     ],
   },
   orc_warrior: {
     label: "Tusked Ravager",
     tier: "elite",
-    maxHp: 460,
+    maxHp: 480,
     speed: 74,
     damage: 24,
     aggroRadius: 250,
     leashRadius: 370,
     attackRadius: 56,
-    attackCooldownMs: 1200,
+    attackCooldownMs: 1220,
     windupMs: 480,
     scale: 2.05,
     idleAnim: "orc-warrior-idle",
@@ -173,14 +175,14 @@ export const ENEMY_ARCHETYPES: Record<EnemySpawnPoint["kind"], EnemyArchetype> =
   hollow_overlord: {
     label: "Gromthar, Chief of the Hollow",
     tier: "boss",
-    maxHp: 2800,
-    speed: 76,
+    maxHp: 3400,
+    speed: 78,
     damage: 26,
     aggroRadius: 270,
     leashRadius: 390,
     attackRadius: 195,
-    attackCooldownMs: 1250,
-    windupMs: 560,
+    attackCooldownMs: 1300,
+    windupMs: 620,
     scale: 2.35,
     idleAnim: "orc-shaman-idle",
     runAnim: "orc-shaman-run",
@@ -563,31 +565,29 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
       ? Math.round(this.archetype.windupMs * 0.8)
       : this.archetype.windupMs;
     this.windupUntil = time + windup;
-    this.attackPatternIndex = (this.attackPatternIndex + 1) % 2;
+    const patternCount = this.archetype.tier === "boss" ? 3 : 2;
+    this.attackPatternIndex = (this.attackPatternIndex + 1) % patternCount;
     this.setFlipX(player.x < this.x);
     this.setTint(this.archetype.ranged ? 0x8ae3dc : 0xf2b57e);
-
-    const showRing =
-      this.archetype.tier === "elite" ||
-      this.archetype.tier === "boss" ||
-      this.spawn.kind === "orc_raider" ||
-      this.archetype.ranged;
-    if (!showRing) {
-      return;
-    }
 
     const ringColor = this.archetype.ranged
       ? 0x8ae3dc
       : this.archetype.tier === "boss" && this.attackPatternIndex === 0
         ? 0xd66b52
-        : 0xf2b57e;
+        : this.archetype.tier === "boss" && this.attackPatternIndex === 1
+          ? 0xc882f5
+          : 0xf2b57e;
     const ringRadius = this.archetype.ranged
       ? 24
       : this.archetype.tier === "boss"
-        ? 86
+        ? this.attackPatternIndex === 0
+          ? 94
+          : 44
         : this.archetype.tier === "elite"
           ? 70
-          : 56;
+          : this.spawn.kind === "orc_raider"
+            ? 56
+            : 34;
     const ring = this.scene.add
       .circle(this.x, this.y - 6, ringRadius)
       .setStrokeStyle(2, ringColor, 0.85)
@@ -613,21 +613,43 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
 
     if (this.archetype.tier === "boss") {
       if (this.attackPatternIndex === 0) {
-        // Boss Shockwave Slam (plus outer follow-up ring when Enraged)
-        if (distToPlayer <= 90) {
+        // Pattern 0: Seismic Cairn Slam + visible shockwave ring
+        const slamWave = this.scene.add
+          .circle(this.x, this.y - 6, 18)
+          .setStrokeStyle(3, 0xd66b52, 0.85)
+          .setDepth(this.y - 1);
+        this.scene.tweens.add({
+          targets: slamWave,
+          radius: 96,
+          alpha: 0,
+          duration: 240,
+          onComplete: () => slamWave.destroy(),
+        });
+        if (distToPlayer <= 94) {
           onAttackPlayer(this.archetype.damage + 4, { x: this.x, y: this.y });
         }
         if (this.bossEnraged) {
-          this.scene.time.delayedCall(260, () => {
+          this.scene.time.delayedCall(300, () => {
             if (!this.alive || !this.scene.sys.isActive()) return;
+            const outerWave = this.scene.add
+              .circle(this.x, this.y - 6, 56)
+              .setStrokeStyle(3, 0xf2b57e, 0.85)
+              .setDepth(this.y - 1);
+            this.scene.tweens.add({
+              targets: outerWave,
+              radius: 118,
+              alpha: 0,
+              duration: 240,
+              onComplete: () => outerWave.destroy(),
+            });
             const d2 = Phaser.Math.Distance.Between(this.x, this.y, player.x, player.y);
-            if (d2 >= 50 && d2 <= 108) {
+            if (d2 >= 56 && d2 <= 118) {
               onAttackPlayer(this.archetype.damage, { x: this.x, y: this.y });
             }
           });
         }
-      } else {
-        // Boss Void Bolt Volley (3 bolts in Phase 1, 5 bolts when Enraged)
+      } else if (this.attackPatternIndex === 1) {
+        // Pattern 1: Hollow Bolt Fan (3 bolts in Phase 1, 5 bolts when Enraged)
         const baseAngle = Phaser.Math.Angle.Between(this.x, this.y, player.x, player.y);
         const offsets = this.bossEnraged
           ? [-0.46, -0.23, 0, 0.23, 0.46]
@@ -635,12 +657,21 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
         for (const offset of offsets) {
           this.fireProjectileAngle(
             baseAngle + offset,
-            235,
+            230,
             0xc882f5,
             16,
             player,
             onAttackPlayer,
           );
+        }
+      } else {
+        // Pattern 2: Chief's Vanguard Charge with brief recovery window
+        const angle = Phaser.Math.Angle.Between(this.x, this.y, player.x, player.y);
+        this.setVelocity(Math.cos(angle) * 255, Math.sin(angle) * 255);
+        this.knockbackUntil = this.scene.time.now + 240;
+        this.nextAttackAt = this.scene.time.now + 1500;
+        if (distToPlayer <= 84) {
+          onAttackPlayer(this.archetype.damage, { x: this.x, y: this.y });
         }
       }
       return;

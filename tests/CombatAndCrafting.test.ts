@@ -58,3 +58,11 @@ test("workshop crafting consumes ingredients and adds crafted equipment", () => 
     false,
   );
 });
+
+test("weapon definitions use intended slice and pierce attack styles", async () => {
+  const { getWeaponDefinition } = await import("../client/src/systems/WeaponDefinitions");
+  assert.equal(getWeaponDefinition("ashwood_staff").attackStyle, "slice");
+  assert.equal(getWeaponDefinition("creekstone_spear").attackStyle, "pierce");
+  assert.equal(getWeaponDefinition("bonebound_blade").attackStyle, "slice");
+  assert.equal(getWeaponDefinition("quartz_edge").attackStyle, "slice");
+});

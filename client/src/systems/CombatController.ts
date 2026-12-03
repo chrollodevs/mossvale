@@ -188,7 +188,6 @@ export class CombatController {
     const facing = this.player.currentFacing;
     this.player.playAction(weapon.attackStyle, time);
     this.gameAudio.playSwing();
-    this.spawnAttackVisual(facing, weapon.range, weapon.swingColor, weapon.attackStyle);
 
     for (const enemy of this.enemies) {
       if (!enemy.isAlive) {
@@ -261,49 +260,6 @@ export class CombatController {
     }
 
     this.onEnemyDefeated?.(enemy);
-  }
-
-  private spawnAttackVisual(
-    facing: TemporaryExplorer["currentFacing"],
-    range: number,
-    color: number,
-    style: "slice" | "pierce" | "crush",
-  ): void {
-    const dir = facingToVector(facing);
-    const angle = Math.atan2(dir.y, dir.x);
-    const originX = this.player.x + dir.x * 16;
-    const originY = this.player.y - 14 + dir.y * 16;
-
-    const gfx = this.scene.add.graphics().setDepth(this.player.y + 6);
-    if (style === "pierce") {
-      gfx.lineStyle(4, color, 0.9);
-      gfx.beginPath();
-      gfx.moveTo(originX, originY);
-      gfx.lineTo(originX + dir.x * (range - 10), originY + dir.y * (range - 10));
-      gfx.strokePath();
-    } else if (style === "crush") {
-      gfx.lineStyle(5, color, 0.85);
-      gfx.strokeCircle(originX + dir.x * 18, originY + dir.y * 18, 16);
-    } else {
-      gfx.lineStyle(5, color, 0.82);
-      gfx.beginPath();
-      gfx.arc(
-        this.player.x,
-        this.player.y - 14,
-        range * 0.72,
-        angle - 0.85,
-        angle + 0.85,
-        false,
-      );
-      gfx.strokePath();
-    }
-
-    this.scene.tweens.add({
-      targets: gfx,
-      alpha: 0,
-      duration: 150,
-      onComplete: () => gfx.destroy(),
-    });
   }
 
   private spawnFloatingText(

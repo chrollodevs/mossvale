@@ -1,5 +1,7 @@
 export type ChapterEvent =
   | "met-tavi"
+  | "met-bram"
+  | "met-jessie"
   | "met-noura"
   | "read-trail-sign"
   | "spoke-with-pella"
@@ -16,6 +18,7 @@ export type ChapterEvent =
   | "inspected-southern-seam"
   | "braced-southern-seam"
   | "inspected-hollow-warning"
+  | "encountered-boss-gromthar"
   | "defeated-hollow-chief"
   | "read-cairn-inscription"
   | "resolved-tavi-ledger"

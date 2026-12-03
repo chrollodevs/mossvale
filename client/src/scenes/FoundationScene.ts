@@ -536,6 +536,21 @@ export class FoundationScene extends Phaser.Scene {
           action: `Speak with ${npc.config.name}`,
           priority: 1,
           interact: () => {
+            if (
+              npc.config.id === "bram" &&
+              !this.storyChapter.hasEvent("met-bram")
+            ) {
+              this.storyChapter.record("met-bram");
+              this.gameAudio.playCharacterVoice("bram");
+              this.persistProgress();
+            } else if (
+              npc.config.id === "jessie" &&
+              !this.storyChapter.hasEvent("met-jessie")
+            ) {
+              this.storyChapter.record("met-jessie");
+              this.gameAudio.playCharacterVoice("jessie");
+              this.persistProgress();
+            }
             this.openDialogue(
               npc.config.name,
               getAmbientNpcDialogue(npc.config.id, this.storyChapter),
@@ -934,8 +949,12 @@ export class FoundationScene extends Phaser.Scene {
 
   private readonly talkToTavi = (): void => {
     const entry = getTaviDialogue(this.storyChapter);
-    this.openDialogue(entry.speaker, entry.lines, () => {
+    if (!this.storyChapter.hasEvent("met-tavi")) {
       this.storyChapter.record("met-tavi");
+      this.gameAudio.playCharacterVoice("tavi");
+      this.persistProgress();
+    }
+    this.openDialogue(entry.speaker, entry.lines, () => {
       if (this.storyChapter.hasEvent("inspected-ancient-waystone")) {
         this.storyChapter.record("reported-to-tavi");
       }
