@@ -11,10 +11,18 @@ their characters, and spend time with friends and NPCs. Relaxed everyday
 activities should coexist with occasional danger, surprises, and chaotic
 adventures.
 
-The game takes broad genre inspiration from farming, sandbox, and classic
-adventure RPGs while developing its own setting, characters, art, and
-identity. It is intended to be fun to play with friends, not an educational
+The game draws on the welcoming atmosphere of life sims and the discovery,
+progression, and encounters of adventure RPGs while developing its own
+setting, characters, art, and identity. QLab is an adventure RPG first:
+gardening may be an optional activity, but it is never a requirement for
+progression. It is intended to be fun to play with friends, not an educational
 programming game.
+
+## Narrative direction
+
+The setting, principal characters, and proposed first adventure are described
+in [STORY_BIBLE.md](./STORY_BIBLE.md). The first chapter is now implemented as
+a local, scene-session story slice; its events are not synchronized or saved.
 
 ## Gameplay pillars
 
@@ -38,6 +46,15 @@ and complete activities; return to explore further with friends.
 **Not finalized:** exact activity cadence, day/night or seasonal structure,
 quest frequency, reward economy, session length, and the degree to which
 activities are optional or gated.
+
+## Current playable slice
+
+The local Mossvale prototype supports a session-only character name and four
+outfit palettes, movement and sprinting, a stackable gathering inventory,
+contextual interactions, and the first chapter's named NPCs and woodland
+waymarks. The player can enter the cottage and inspect an optional route-board
+clue. This is local prototype state, not persistent character progression,
+shared quest state, or multiplayer functionality.
 
 ## Character progression
 

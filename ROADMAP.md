@@ -4,7 +4,7 @@ Milestones are ordered and intentionally small. Each should have a visible
 acceptance check before the next major system is started. Scope and design
 questions are tracked in `GAME_DESIGN.md` and `ARCHITECTURE.md`.
 
-## 1. Project foundation — current
+## 1. Project foundation — complete
 
 - Establish the pnpm monorepo, strict TypeScript settings, package scripts,
   and project documentation.
@@ -14,24 +14,33 @@ questions are tracked in `GAME_DESIGN.md` and `ARCHITECTURE.md`.
 **Done when:** a clean install succeeds, `pnpm typecheck` passes, and
 `pnpm build` builds all packages without gameplay code or downloaded assets.
 
-## 2. First browser scene
+## 2. First browser scene — complete
 
-- Create the first intentionally designed, local Phaser scene.
-- Establish canvas sizing, scaling, and browser error visibility.
+- Create an intentionally composed woodland settlement scene for Mossvale.
+- Establish crisp pixel rendering, desktop canvas scaling, and camera bounds.
+- Add temporary directional keyboard movement and collisions with terrain
+  obstacles; keep the player replaceable by future sprite animations.
 
-**Done when:** the scene loads in a modern desktop browser at common window
-sizes without console errors. This milestone does not require multiplayer.
+**Done when:** the scene loads at desktop sizes without runtime errors,
+supports keyboard exploration, and keeps the camera inside the world. The
+current code-drawn art and explorer are temporary; there is no multiplayer.
 
-## 3. Character movement and world rendering
+## 3. Local Mossvale gameplay slice — complete
 
-- Decide on a provisional tile scale and movement feel.
-- Render a small original test area and one controllable character.
-- Separate input, rendering, and movement rules enough to test movement.
+- Add keyboard movement, sprinting, collision, contextual interaction, and
+  gathering into a stackable local inventory.
+- Add a session-scoped character profile, selectable outfit palettes, and
+  visible player identity.
+- Implement the first local story chapter, named NPCs, discoverable woodland
+  waymarks, a revealed route, and the optional cottage map clue.
+- Use selected third-party sprites only where they fit the existing art;
+  retain their included usage terms.
 
-**Done when:** the character moves predictably, world layers remain readable,
-and the prototype works at more than one desktop viewport size.
+**Done when:** a player can create a named local character, explore and gather,
+progress the chapter through interactions, inspect the optional clue, and
+enter/leave the cottage. This slice is not persistent or multiplayer.
 
-## 4. Two-player remote multiplayer proof
+## 4. Two-player remote multiplayer proof — next
 
 - Define the smallest room protocol and server-authoritative movement model.
 - Connect two clients to a room and synchronize both players.
@@ -40,7 +49,7 @@ and the prototype works at more than one desktop viewport size.
 **Done when:** remote users can join the same room and see each other move
 reliably, with invalid state changes rejected by the server.
 
-## 5. Character creation and persistence
+## 5. Durable character persistence
 
 - Decide which character fields are durable and how identity is established.
 - Implement minimal character creation, loading, saving, and failure handling.
@@ -49,15 +58,7 @@ reliably, with invalid state changes rejected by the server.
 **Done when:** a player can return in a later session and recover their
 intended character data without confusing it with temporary room state.
 
-## 6. Inventory and resource collection
-
-- Define a small item/resource vocabulary and inventory rules.
-- Add one resource interaction with server validation and focused tests.
-
-**Done when:** players can collect a resource, observe the authoritative
-inventory update, and cannot duplicate or collect it through invalid requests.
-
-## 7. Crafting and progression
+## 6. Crafting and progression
 
 - Prototype a small number of recipes or upgrades.
 - Test costs, outcomes, and progression pacing with real play.
@@ -65,7 +66,7 @@ inventory update, and cannot duplicate or collect it through invalid requests.
 **Done when:** crafting/progression has clear inputs and outcomes and remains
 consistent across reconnects and concurrent interactions.
 
-## 8. Combat and enemies
+## 7. Combat and enemies
 
 - Prototype a simple enemy and readable combat feedback.
 - Decide on combat rules, rewards, and PvP boundaries before expanding scope.
@@ -73,15 +74,7 @@ consistent across reconnects and concurrent interactions.
 **Done when:** server-validated combat works for multiple players and core
 edge cases have focused tests.
 
-## 9. NPCs and quests
-
-- Prototype one NPC interaction and one small quest.
-- Decide how quest state is shared, saved, and presented to a group.
-
-**Done when:** players understand the objective and the authoritative quest
-state behaves correctly across the intended multiplayer flow.
-
-## 10. Expanded world and content
+## 8. Expanded world and content
 
 - Add areas, environments, events, and content based on validated asset and
   performance budgets.

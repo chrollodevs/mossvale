@@ -1,8 +1,9 @@
 # QLab asset guide
 
 This guide captures the intended visual direction from the supplied references
-without using their game assets, characters, maps, or interface. No artwork
-or asset pack has been selected for the project.
+without using their game assets, characters, maps, or interface. The Mossvale
+prototype uses a small selection of third-party sprites for foliage and NPCs;
+all other scene art remains original temporary code-drawn art.
 
 ## Visual identity
 
@@ -115,4 +116,48 @@ or typography of any reference game's interface.
   supplied reference images. References inform direction only.
 - If license terms or provenance are unclear, do not add the asset until they
   are resolved. Preserve notices required by the license.
+
+## Mossvale soundtrack prototype
+
+The project owner supplied two distinct MP3 tracks for the Mossvale prototype.
+The source files remain in the repository-level `audio/` folder; runtime
+copies are stored at `client/public/audio/music/`:
+
+- `mossvale-theme-01.mp3` — 3:04, 256 kbps.
+- `mossvale-theme-02.mp3` — 3:33, 256 kbps.
+
+The original files have different SHA-256 hashes and are treated as separate
+tracks. Confirm redistribution rights and retain the original provenance
+before shipping a public build.
+
+## Mossvale prototype assets
+
+The Mossvale scene uses original, temporary pixel-art textures drawn by
+`client/src/world/pixelArt.ts`. The landscape composition and placement are
+defined in `client/src/world/MossvaleWorld.ts`. These code-rendered visuals
+are a prototype, not final production art.
+
+Selected runtime sprites from **Pixel Crawler - Free Pack** by **Anokolisa**
+are copied under `client/public/assets/third-party/pixel-crawler/` and used
+for selected NPCs and woodland foliage. The pack's `Terms.txt` is retained
+beside the assets: attribution is optional but appreciated, alterations are
+allowed, the assets themselves may not be sold or marketed as a standalone
+final product, and functional use in projects (including commercial products)
+is allowed. Do not redistribute the pack as a standalone asset product.
+Unused source exports should not be copied into runtime assets.
+
+A possible future nature tileset was identified for evaluation:
+
+- **Mini Meadow**, by myobln: <https://myobln.itch.io/game-assets>
+- The source page describes a 16 x 16 pixel-art nature set with grass, dirt,
+  sand, water, shore tiles, and small props under **CC0-1.0**.
+- It was reviewed as a candidate, not downloaded or used. Recheck the
+  original source page and the included license/readme before adopting any
+  files; QLab's palette, world art, and production needs may not fit it.
+
+  The current wayhouse exterior, route-map interior, and enlarged temporary
+  character rendering remain presentation prototypes. Character source frames
+  are 24 x 32 pixels and currently render at 1.5x; this is a playtest scale, not
+  a final asset specification. Reassess it against the chosen coherent art set
+  and actual screen framing before locking production dimensions.
 

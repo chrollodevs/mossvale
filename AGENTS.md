@@ -11,6 +11,9 @@ or advanced mathematics knowledge.
 Read [GAME_DESIGN.md](./GAME_DESIGN.md), [ARCHITECTURE.md](./ARCHITECTURE.md),
 [ROADMAP.md](./ROADMAP.md), and [ASSET_GUIDE.md](./ASSET_GUIDE.md) for the
 current vision and explicitly provisional decisions.
+Read [STORY_BIBLE.md](./STORY_BIBLE.md) before changing setting, characters,
+dialogue, or narrative quests; ideas marked as proposed there are not
+implemented game systems.
 
 ## Stack
 

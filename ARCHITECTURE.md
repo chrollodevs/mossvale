@@ -9,10 +9,12 @@ QLab is a pnpm monorepo with three package boundaries:
 - `shared` — presentation-independent TypeScript contracts and definitions
   that genuinely need to be understood by both client and server.
 
-The current client starts an empty Phaser scene. The Colyseus server starts
-without registering any rooms. These are bootstraps, not gameplay or a
-multiplayer proof. The shared package intentionally defines no game schema
-yet.
+The client currently runs a local Mossvale gameplay slice with code-drawn
+terrain, keyboard movement, local collisions, gathering and inventory rules,
+session-scoped character profiles, named story NPCs, and a local first-chapter
+state machine. These systems are not authoritative or synchronized. The
+Colyseus server starts without registering rooms. The shared package
+intentionally defines no game schema yet.
 
 ## Responsibilities
 
@@ -25,6 +27,14 @@ game state.
 
 Phaser-specific code belongs in `client`; reusable rules should not depend on
 Phaser or browser APIs.
+
+The client also owns local audio presentation. `SoundtrackController` manages
+Mossvale's gesture-unlocked music playlist, while `GameAudioController`
+synthesizes local interface, interaction, dialogue-advance, and introduction
+effects. These controls are not synchronized to room state or persisted as
+player settings. Character profiles are stored in `sessionStorage`; story
+chapter state lasts only for the current scene session. Neither is account
+persistence. Character voice recordings and mappings are not assigned.
 
 ### Server
 
@@ -72,11 +82,12 @@ authentication provider is selected or installed.
 
 ## Assets
 
-Original game assets belong under `client/public/assets/`, organized by
-category and named consistently. The asset directory is intentionally not
-populated. See `ASSET_GUIDE.md` for art direction, provisional dimensions,
-and licensing requirements. Assets are presentation-only; the server must
-not rely on client image files for game rules.
+Game assets belong under `client/public/assets/`, organized by category and
+named consistently. The prototype uses selected third-party pixel-art sprites
+for woodland foliage and story NPCs, with the included terms retained beside
+the runtime files. See `ASSET_GUIDE.md` for provenance and usage limits.
+Assets are presentation-only; the server must not rely on client image files
+for game rules.
 
 ## TypeScript and package boundaries
 
@@ -86,12 +97,11 @@ shared contracts. Avoid circular package dependencies.
 
 ## Testing
 
-There is no test framework configured because no game behavior exists yet.
-Add focused tests when deterministic rules or state transitions are
-introduced. Keep server rules testable without Phaser, browser rendering, or
-live network connections. Add integration tests for room protocol behavior
-when the first room is implemented. Use browser-level tests only for behavior
-that needs a real browser.
+Focused deterministic tests use Node's built-in test runner through `tsx`.
+Keep server rules testable without Phaser, browser rendering, or live network
+connections. Add integration tests for room protocol behavior when the first
+room is implemented. Use browser-level tests for scene flows, rendering, and
+input that need a real browser.
 
 ## Future scalability
 
