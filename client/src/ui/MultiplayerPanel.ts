@@ -13,11 +13,13 @@ export class MultiplayerPanel {
   private readonly joinButton: HTMLButtonElement;
   private readonly leaveButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
+  private readonly copyCodeButton: HTMLButtonElement;
   private readonly codeInput: HTMLInputElement;
   private readonly inviteInput: HTMLInputElement;
   private readonly nameInput: HTMLInputElement;
   private readonly status: HTMLElement;
   private readonly connectionView: HTMLElement;
+  private readonly roomCodeView: HTMLElement;
   private readonly appearance: string;
 
   constructor(
@@ -39,6 +41,10 @@ export class MultiplayerPanel {
         <label>Invitation code or link<input data-code autocomplete="off" placeholder="Room code or invite link"></label>
         <button type="button" data-join>Join room</button>
         <div data-connection hidden>
+          <div data-room-code hidden>
+            <label>Room code<output data-code></output></label>
+            <button type="button" data-copy-code>Copy code</button>
+          </div>
           <label>Share this invite<input data-invite readonly></label>
           <button type="button" data-copy>Copy invite link</button>
           <button type="button" data-leave>Leave room</button>
@@ -51,11 +57,13 @@ export class MultiplayerPanel {
     this.joinButton = this.required("[data-join]");
     this.leaveButton = this.required("[data-leave]");
     this.copyButton = this.required("[data-copy]");
+    this.copyCodeButton = this.required("[data-copy-code]");
     this.codeInput = this.required("[data-code]");
     this.inviteInput = this.required("[data-invite]");
     this.nameInput = this.required("[data-name]");
     this.status = this.required("[data-status]");
     this.connectionView = this.required("[data-connection]");
+    this.roomCodeView = this.required("[data-room-code]");
     this.nameInput.value = profile?.name ?? "Traveler";
     this.appearance = profile?.appearanceId ?? "moss-green";
     this.toggle.addEventListener("click", this.togglePanel);
@@ -64,6 +72,7 @@ export class MultiplayerPanel {
     this.joinButton.addEventListener("click", this.joinRoom);
     this.leaveButton.addEventListener("click", this.leaveRoom);
     this.copyButton.addEventListener("click", this.copyInvite);
+    this.copyCodeButton.addEventListener("click", this.copyRoomCode);
     const roomId = new URLSearchParams(window.location.search).get("roomId");
     if (roomId !== null) {
       this.togglePanel();
@@ -81,6 +90,7 @@ export class MultiplayerPanel {
   setDisconnected(message: string): void {
     this.setBusy(false);
     this.connectionView.hidden = true;
+    this.roomCodeView.hidden = true;
     this.createButton.hidden = false;
     this.joinButton.hidden = false;
     this.status.textContent = message;
@@ -93,6 +103,7 @@ export class MultiplayerPanel {
     this.joinButton.removeEventListener("click", this.joinRoom);
     this.leaveButton.removeEventListener("click", this.leaveRoom);
     this.copyButton.removeEventListener("click", this.copyInvite);
+    this.copyCodeButton.removeEventListener("click", this.copyRoomCode);
     this.root.remove();
   }
 
@@ -132,6 +143,21 @@ export class MultiplayerPanel {
     }
   };
 
+  private readonly copyRoomCode = async (): Promise<void> => {
+    const codeOutput = this.required<HTMLElement>("[data-room-code] output");
+    const roomCode = codeOutput.textContent?.trim();
+    if (!roomCode) return;
+    try {
+      await navigator.clipboard.writeText(roomCode);
+      this.status.textContent = "Room code copied. Share it with your friends.";
+      this.copyCodeButton.textContent = "Copied!";
+      setTimeout(() => { this.copyCodeButton.textContent = "Copy code"; }, 1800);
+    } catch {
+      codeOutput.focus();
+      this.status.textContent = "Copy is unavailable here. Select the room code and copy it.";
+    }
+  };
+
   private async connect(connectRoom: () => Promise<string>): Promise<void> {
     this.setBusy(true);
     this.status.textContent = "Connecting to the room…";
@@ -139,9 +165,11 @@ export class MultiplayerPanel {
       const roomId = await connectRoom();
       this.inviteInput.value = `${window.location.origin}${window.location.pathname}?roomId=${encodeURIComponent(roomId)}`;
       this.connectionView.hidden = false;
+      this.roomCodeView.hidden = false;
+      this.required<HTMLElement>("[data-room-code] output").textContent = roomId;
       this.createButton.hidden = true;
       this.joinButton.hidden = true;
-      this.status.textContent = `Connected to room ${roomId}. Share the link to invite up to three friends.`;
+      this.status.textContent = `Connected to room ${roomId}. Share the link or room code to invite up to three friends.`;
       this.setBusy(false);
     } catch (error) {
       this.setBusy(false);

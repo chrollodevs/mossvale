@@ -1630,6 +1630,41 @@ body {
   content: "";
 }
 
+.multiplayer-panel [data-room-code] {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid #776442;
+  background: #172720;
+  color: #f0d8a4;
+  font-size: 10px;
+}
+
+.multiplayer-panel [data-room-code] label {
+  display: grid;
+  gap: 3px;
+  color: #cbbd9b;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.multiplayer-panel [data-room-code] output {
+  font-family: "Courier New", Courier, monospace;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #fff0cf;
+  text-align: center;
+  padding: 4px 8px;
+  background: #263e32;
+  border: 1px solid #4a6b3d;
+}
+
+.multiplayer-panel [data-room-code] button {
+  margin-top: 2px;
+}
+
 .multiplayer-panel p {
   min-height: 28px;
   margin: 0;
