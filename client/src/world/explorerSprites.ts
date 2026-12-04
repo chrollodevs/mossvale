@@ -63,99 +63,99 @@ const SOURCE_SHEETS: Record<
 > = {
   idle: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },
   walk: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Walk_Base/Walk_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },
   run: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Run_Base/Run_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },
   slice: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Slice_Base/Slice_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },
   pierce: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Top-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Pierce_Base/Pierce_Top-Sheet.png`,
       import.meta.url,
     ).href,
   },
   crush: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Crush_Base/Crush_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },
   hit: {
     down: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Down-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Down-Sheet.png`,
       import.meta.url,
     ).href,
     side: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Side-Sheet.png`,
       import.meta.url,
     ).href,
     up: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Up-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Characters/Body_A/Animations/Hit_Base/Hit_Up-Sheet.png`,
       import.meta.url,
     ).href,
   },

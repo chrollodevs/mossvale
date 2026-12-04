@@ -5,7 +5,7 @@ const PACK_ASSETS = {
   // Skeleton Crew Mobs
   "skeleton-base-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -13,7 +13,7 @@ const PACK_ASSETS = {
   },
   "skeleton-base-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -21,7 +21,7 @@ const PACK_ASSETS = {
   },
   "skeleton-base-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Base/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -29,7 +29,7 @@ const PACK_ASSETS = {
   },
   "skeleton-rogue-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -37,7 +37,7 @@ const PACK_ASSETS = {
   },
   "skeleton-rogue-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -45,7 +45,7 @@ const PACK_ASSETS = {
   },
   "skeleton-rogue-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -53,7 +53,7 @@ const PACK_ASSETS = {
   },
   "skeleton-warrior-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -61,7 +61,7 @@ const PACK_ASSETS = {
   },
   "skeleton-warrior-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -69,7 +69,7 @@ const PACK_ASSETS = {
   },
   "skeleton-warrior-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 48,
@@ -77,7 +77,7 @@ const PACK_ASSETS = {
   },
   "skeleton-mage-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -85,7 +85,7 @@ const PACK_ASSETS = {
   },
   "skeleton-mage-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -93,7 +93,7 @@ const PACK_ASSETS = {
   },
   "skeleton-mage-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -102,7 +102,7 @@ const PACK_ASSETS = {
   // Orc Crew Mobs (for Whispering Hollow hunting grounds)
   "orc-base-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -110,7 +110,7 @@ const PACK_ASSETS = {
   },
   "orc-base-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -118,7 +118,7 @@ const PACK_ASSETS = {
   },
   "orc-base-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -126,7 +126,7 @@ const PACK_ASSETS = {
   },
   "orc-rogue-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -134,7 +134,7 @@ const PACK_ASSETS = {
   },
   "orc-rogue-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -142,7 +142,7 @@ const PACK_ASSETS = {
   },
   "orc-rogue-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Rogue/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -150,7 +150,7 @@ const PACK_ASSETS = {
   },
   "orc-warrior-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -158,7 +158,7 @@ const PACK_ASSETS = {
   },
   "orc-warrior-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -166,7 +166,7 @@ const PACK_ASSETS = {
   },
   "orc-warrior-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Warrior/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 96,
@@ -174,7 +174,7 @@ const PACK_ASSETS = {
   },
   "orc-shaman-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Idle/Idle-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Idle/Idle-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -182,7 +182,7 @@ const PACK_ASSETS = {
   },
   "orc-shaman-run": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Run/Run-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Run/Run-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -190,7 +190,7 @@ const PACK_ASSETS = {
   },
   "orc-shaman-death": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Death/Death-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Mobs/Orc Crew/Orc - Shaman/Death/Death-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -199,7 +199,7 @@ const PACK_ASSETS = {
   // Animated Bonfire & Fire
   "pack-bonfire": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Bonfire_01-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Bonfire_01-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -207,7 +207,7 @@ const PACK_ASSETS = {
   },
   "pack-fire": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Fire_01-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Fire_01-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -215,7 +215,7 @@ const PACK_ASSETS = {
   },
   "pack-smoke": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Smoke-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Smoke-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -223,7 +223,7 @@ const PACK_ASSETS = {
   },
   "pack-grill": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Cooking Station/Grill/Grill_01-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Cooking Station/Grill/Grill_01-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -231,7 +231,7 @@ const PACK_ASSETS = {
   },
   "pack-pan-cooking": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Props/Animated/Pan_03-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Animated/Pan_03-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 32,
@@ -241,7 +241,7 @@ const PACK_ASSETS = {
   // neighboring leaves and branches out of each extracted tree frame.
   "pack-tree-model-01": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Trees/Model_01/Size_03.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Trees/Model_01/Size_03.png`,
       import.meta.url,
     ).href,
     frameWidth: 48,
@@ -250,7 +250,7 @@ const PACK_ASSETS = {
   },
   "pack-tree-model-02": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Trees/Model_02/Size_02.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Trees/Model_02/Size_02.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -258,7 +258,7 @@ const PACK_ASSETS = {
   },
   "tavern-b-idle": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_B/Idle/Idle_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_B/Idle/Idle_Side-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -266,7 +266,7 @@ const PACK_ASSETS = {
   },
   "tavern-b-walk": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_B/Walk/Walk_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_B/Walk/Walk_Side-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
@@ -274,132 +274,132 @@ const PACK_ASSETS = {
   },
   "tavern-a-walk": {
     url: new URL(
-      "../../../Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_A/Walk/Walk_Side-Sheet.png",
+      `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Entities/Npc's/Citizen_F/Tavern_A/Walk/Walk_Side-Sheet.png`,
       import.meta.url,
     ).href,
     frameWidth: 64,
     frameHeight: 64,
   },
   "merebridge-spells-blue": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Pixel Holy Spell Effect 32x32 Pack 3/00.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Pixel Holy Spell Effect 32x32 Pack 3/00.png`, window.location.origin).href,
     frameWidth: 64,
     frameHeight: 64,
   },
   "merebridge-spells-holy": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Pixel Holy Spell Effect 32x32 Pack 3/01.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Pixel Holy Spell Effect 32x32 Pack 3/01.png`, window.location.origin).href,
     frameWidth: 64,
     frameHeight: 64,
   },
   "pack-furnace-bricks-variants": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Bricks_01-Sheet.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Bricks_01-Sheet.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "pack-furnace-stone-variants": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Stone_03-Sheet.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Stone_03-Sheet.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "pack-furnace-iron-variants": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Iron_03-Sheet.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Iron_03-Sheet.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "pack-bonfire-ember": {
-    url: new URL("../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Bonfire_10-Sheet.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Bonfire/Bonfire_10-Sheet.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-scrap-sword": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/scrap_sword.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/scrap_sword.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-neon-katana": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/neon_katana.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/neon_katana.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-mecha-greatsword": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/mecha_greatsword.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/mecha_greatsword.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-chainsaw-sword": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/chainsword.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/chainsword.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-solar-blade": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/solar_blade.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/solar_blade.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-void-blade": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/void_blade.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/void_blade.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-vibro-blade": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/vibro_blade.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/vibro_blade.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-plasma-cleaver": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/plasma_cleaver.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/swords/plasma_cleaver.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-nature-cape": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/nature_cape.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/nature_cape.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-storm-cape": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/storm_cape.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/storm_cape.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
-  "equipment-holy-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/holy_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-fire-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/fire_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-crimson-cowl": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/crimson_cowl.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-arcane-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/arcane_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-ice-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/ice_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-necro-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/necro_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-sorcerer-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/sorcerer_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
-  "equipment-cleric-cape": { url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/cleric_cape.png", import.meta.url).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-holy-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/holy_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-fire-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/fire_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-crimson-cowl": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/crimson_cowl.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-arcane-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/arcane_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-ice-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/ice_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-necro-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/necro_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-sorcerer-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/sorcerer_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
+  "equipment-cleric-cape": { url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/capes/cleric_cape.png`, window.location.origin).href, frameWidth: 32, frameHeight: 32 },
   "equipment-small-health-potion": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/potions/small_health_potion.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/potions/small_health_potion.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-arcane": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/arcane_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/arcane_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-quake": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/quake_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/quake_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-cinder": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/cinder_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/cinder_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-sun": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/sun_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/sun_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-shadow": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/shadow_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/shadow_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
   "equipment-rune-lightning": {
-    url: new URL("../../../resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/lightning_rune.png", import.meta.url).href,
+    url: new URL(`${import.meta.env.BASE_URL}assets/source-packs/resorces/32x32_rpg_animated_free_pack_v2/spritesheet/runes/lightning_rune.png`, window.location.origin).href,
     frameWidth: 32,
     frameHeight: 32,
   },
@@ -407,15 +407,15 @@ const PACK_ASSETS = {
 
 const PACK_IMAGES = {
   "pack-anvil": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Anvil/Anvil.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Anvil/Anvil.png`,
     import.meta.url,
   ).href,
   "pack-workbench": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Workbench/Workbench.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Workbench/Workbench.png`,
     import.meta.url,
   ).href,
   "pack-cooker-tripod": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Cooking Station/Cooker/Cooker_01.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Cooking Station/Cooker/Cooker_01.png`,
     import.meta.url,
   ).href,
   "pack-village-ground": new URL(
@@ -447,75 +447,75 @@ const PACK_IMAGES = {
     import.meta.url,
   ).href,
   "pack-rocks": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Rocks.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Rocks.png`,
     import.meta.url,
   ).href,
   "pack-dungeon-tiles": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Tilesets/Dungeon_Tiles.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Tilesets/Dungeon_Tiles.png`,
     import.meta.url,
   ).href,
   "pack-floors-tiles": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Tilesets/Floors_Tiles.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Tilesets/Floors_Tiles.png`,
     import.meta.url,
   ).href,
   "pack-water-tiles": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Tilesets/Water_tiles.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Tilesets/Water_tiles.png`,
     import.meta.url,
   ).href,
   "pack-interior-props": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Buildings/Interior/Interior_Props_01.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Buildings/Interior/Interior_Props_01.png`,
     import.meta.url,
   ).href,
   "pack-building-props": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Buildings/Props.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Buildings/Props.png`,
     import.meta.url,
   ).href,
   "pack-building-walls": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Buildings/Walls.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Buildings/Walls.png`,
     import.meta.url,
   ).href,
   "pack-building-roofs": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Buildings/Roofs.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Buildings/Roofs.png`,
     import.meta.url,
   ).href,
   "pack-vegetation": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Vegetation.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Vegetation.png`,
     import.meta.url,
   ).href,
   "pack-furniture": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Furniture.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Furniture.png`,
     import.meta.url,
   ).href,
   "pack-pan-static": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Pan.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Pan.png`,
     import.meta.url,
   ).href,
   "pack-farm": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Farm.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Farm.png`,
     import.meta.url,
   ).href,
   "pack-weapons-bone": new URL(
-    "../../../Pixel Crawler - Free Pack/Weapons/Bone/Bone.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Weapons/Bone/Bone.png`,
     import.meta.url,
   ).href,
   "pack-weapons-wood": new URL(
-    "../../../Pixel Crawler - Free Pack/Weapons/Wood/Wood.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Weapons/Wood/Wood.png`,
     import.meta.url,
   ).href,
   "pack-meat": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Meat.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Meat.png`,
     import.meta.url,
   ).href,
   "pack-esoteric": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Esoteric.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Esoteric.png`,
     import.meta.url,
   ).href,
   "pack-furnace-atlas": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Furnace.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Structures/Stations/Furnace/Furnace.png`,
     import.meta.url,
   ).href,
   "pack-dungeon-props": new URL(
-    "../../../Pixel Crawler - Free Pack/Environment/Props/Static/Dungeon_Props.png",
+    `${import.meta.env.BASE_URL}assets/source-packs/Pixel Crawler - Free Pack/Environment/Props/Static/Dungeon_Props.png`,
     import.meta.url,
   ).href,
 } as const;
