@@ -1,18 +1,20 @@
 import type { PlayerFacing } from "../../../shared/src/multiplayer.js";
 
+interface PvpAttackProfile {
+  readonly damage: number;
+  readonly range: number;
+  readonly radius?: number;
+  readonly cooldownMs: number;
+  readonly knockback: number;
+}
+
 export interface PvpWeaponRule {
   readonly damage: number;
   readonly range: number;
   readonly arcCos: number;
   readonly cooldownMs: number;
   readonly knockback: number;
-  readonly ability: {
-    readonly damage: number;
-    readonly range: number;
-    readonly radius?: number;
-    readonly cooldownMs: number;
-    readonly knockback: number;
-  };
+  readonly ability: PvpAttackProfile;
 }
 
 // Combat values mirror the existing client weapon catalog. The client sends
@@ -46,7 +48,7 @@ export function isInPvpAttack(
 ): boolean {
   const dx = target.x - attacker.x;
   const dy = target.y - attacker.y;
-  const profile = ability ? weapon.ability : weapon;
+  const profile: PvpAttackProfile = ability ? weapon.ability : weapon;
   if (ability && profile.radius !== undefined) {
     const direction = facingVector(attacker.facing);
     const offset = profile.radius * 0.28;

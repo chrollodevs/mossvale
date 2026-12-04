@@ -263,6 +263,10 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     const attacker = this.state.players.get(client.sessionId);
     if (attacker === undefined || attacker.dead || attacker.region !== "lowharbor" || !isPvpWeaponId(attacker.weaponId)) return;
     const weapon = PVP_WEAPON_RULES[attacker.weaponId];
+    if (weapon === undefined) return;
+
+    const facing = attacker.facing;
+    if (facing !== "north" && facing !== "south" && facing !== "east" && facing !== "west") return;
     const now = Date.now();
     const cooldowns = this.lastAttackAt.get(client.sessionId) ?? { basic: -Infinity, ability: -Infinity, requestId: 0 };
     if (requestId <= cooldowns.requestId) return;
@@ -280,7 +284,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.broadcast("pvp:attack", {
       attackerId: client.sessionId,
       weaponId: attacker.weaponId,
-      facing: attacker.facing,
+      facing,
       ability,
       x: attacker.x,
       y: attacker.y,
@@ -290,7 +294,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     for (const [targetId, target] of this.state.players.entries()) {
       if (targetId === client.sessionId || target.region !== "lowharbor" || target.dead ||
         now < (this.invulnerableUntil.get(targetId) ?? 0)) continue;
-      if (!isInPvpAttack(attacker, target, weapon, ability)) continue;
+      if (!isInPvpAttack({ x: attacker.x, y: attacker.y, facing }, target, weapon, ability)) continue;
       target.hp = Math.max(0, target.hp - profile.damage);
       const killed = target.hp <= 0;
       this.invulnerableUntil.set(targetId, now + PVP_INVULNERABILITY_MS);
