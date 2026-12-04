@@ -13,8 +13,14 @@ The client currently runs a local Mossvale gameplay slice with code-drawn
 terrain, keyboard movement, local collisions, gathering and inventory rules,
 session-scoped character profiles, named story NPCs, and a local first-chapter
 state machine. These systems are not authoritative or synchronized. The
-Colyseus server starts without registering rooms. The shared package
-intentionally defines no game schema yet.
+Copper Ladle Cook-Off runs in that same scene and uses presentation-independent
+sequence and scoring rules from `shared`; its round, queue, and results remain
+local to each client. The Colyseus server registers a private Mossvale room with
+a four-player cap and a schema for ephemeral room positions, appearance, names,
+and Copper Ladle station reservations. Client movement is sent as bounded
+directional input; the server integrates and publishes positions. Four room
+members can reserve four distinct cooking bays at once. Shared cooking progress
+is a later server-authoritative step. Public hosting is not configured.
 
 ## Responsibilities
 
@@ -29,12 +35,17 @@ Phaser-specific code belongs in `client`; reusable rules should not depend on
 Phaser or browser APIs.
 
 The client also owns local audio presentation. `SoundtrackController` manages
-Mossvale's gesture-unlocked music playlist, while `GameAudioController`
-synthesizes local interface, interaction, dialogue-advance, and introduction
-effects. These controls are not synchronized to room state or persisted as
-player settings. Character profiles are stored in `sessionStorage`; story
-chapter state lasts only for the current scene session. Neither is account
-persistence. Character voice recordings and mappings are not assigned.
+gesture-unlocked, crossfaded location and combat music. `GameAudioController`
+owns local interface, interaction, dialogue, and gameplay effects, along with
+location-scoped ambient playback and its independent persisted Ambient
+setting. Lowharbor's supplied waves and seagull recordings are Ambient; its
+dedicated looping theme is Music. Music, SFX, and Ambient settings remain
+independent in local storage and are not synchronized to room state. Character
+profiles are stored in `sessionStorage`; story,
+inventory, and world progression use the existing versioned browser save in
+`localStorage`. This is local-device persistence, not account or multiplayer
+quest synchronization. Character voice recordings and mappings are not
+assigned.
 
 ### Server
 
@@ -55,10 +66,15 @@ rules to shared code merely to avoid a clear server authority boundary.
 
 ## Multiplayer model
 
-Colyseus is the planned room and state-synchronization layer. The production
-goal is internet connectivity between remote players. Local development may
-use a local server, but the architecture must not assume LAN discovery or
-local-network-only connectivity.
+Colyseus is the room and state-synchronization layer. The production goal is
+internet connectivity between remote players. Local development may use a
+local server, but the architecture must not assume LAN discovery or
+local-network-only connectivity. The current room uses room IDs for invites,
+accepts movement intent only from the sending session, clamps movement to
+world bounds, limits input frequency, and stops stale input. It does not yet
+validate obstacle collisions, reconnect dropped users, or synchronize combat,
+progression, or Copper Ladle order progress. Station reservations are
+synchronized and released on leave.
 
 The intended flow is:
 
@@ -67,10 +83,12 @@ The intended flow is:
 3. The server applies valid changes and publishes the resulting shared state.
 4. Clients render the synchronized state and may smooth visual updates.
 
-Room lifecycle, message shapes, rate limits, reconnect behavior, and room
-partitioning remain undecided until the first multiplayer proof. Use secure
-WebSockets in a future internet deployment; deployment and hosting are not
-part of this foundation.
+The room disposes itself when empty. `ALLOWED_ORIGINS` sets the WebSocket
+upgrade allowlist; `PUBLIC_ADDRESS` configures the address returned to clients
+behind a proxy. Set `VITE_COLYSEUS_URL` in the client build to its public
+endpoint and provide TLS through a reverse proxy for secure WebSockets.
+Reconnect behavior, identity/authentication, and public deployment remain
+unconfigured.
 
 ## Character persistence and session state
 

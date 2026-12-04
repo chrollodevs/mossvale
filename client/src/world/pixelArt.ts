@@ -327,6 +327,18 @@ function drawBridge(context: CanvasRenderingContext2D): void {
   context.fillRect(216, 15, 8, 12);
   context.fillRect(16, 68, 8, 12);
   context.fillRect(216, 68, 8, 12);
+  // Pegs and raised end caps give the original span readable construction detail.
+  for (let x = 28; x < 216; x += 32) {
+    context.fillStyle = "#5a4635";
+    context.fillRect(x, 22, 3, 3);
+    context.fillRect(x, 67, 3, 3);
+    context.fillStyle = "#dfb77b";
+    context.fillRect(x + 1, 22, 1, 1);
+    context.fillRect(x + 1, 67, 1, 1);
+  }
+  context.fillStyle = "#7e916c";
+  context.fillRect(0, 26, 4, 44);
+  context.fillRect(236, 26, 4, 44);
 }
 
 function drawBush(context: CanvasRenderingContext2D): void {
@@ -568,6 +580,89 @@ export function createMossvaleTextures(scene: Phaser.Scene): void {
     context.fillRect(1, 1, 1, 1);
   });
 
+  // Compact combat art in QLab's warm stone and River Quartz palette.
+  createPixelTexture(scene, "gromthar-target-mark", 48, 48, (context) => {
+    context.fillStyle = "rgba(32, 35, 33, 0.42)";
+    context.fillRect(5, 39, 38, 4);
+    context.fillStyle = "#5a332b";
+    for (const [x, y] of [[5, 5], [35, 5], [5, 35], [35, 35]] as const) {
+      context.fillRect(x, y, 8, 3);
+      context.fillRect(x, y, 3, 8);
+    }
+    context.fillStyle = "#cf6949";
+    for (const [x, y] of [[8, 8], [34, 8], [8, 34], [34, 34]] as const) {
+      context.fillRect(x, y, 6, 2);
+      context.fillRect(x, y, 2, 6);
+    }
+    context.fillStyle = "#f1b75e";
+    context.fillRect(22, 12, 4, 6);
+    context.fillRect(18, 20, 12, 3);
+    context.fillRect(22, 27, 4, 8);
+    context.fillRect(16, 20, 3, 6);
+    context.fillRect(29, 20, 3, 6);
+    context.fillStyle = "#fff0bc";
+    context.fillRect(23, 21, 2, 2);
+    context.fillStyle = "#b94f3d";
+    context.fillRect(19, 26, 3, 3);
+    context.fillRect(26, 17, 3, 3);
+  });
+
+  createPixelTexture(scene, "gromthar-slam-warning", 192, 192, (context) => {
+    context.fillStyle = "rgba(193, 88, 57, 0.055)";
+    context.fillRect(36, 36, 120, 120);
+    for (let y = 8; y < 184; y += 4) {
+      for (let x = 8; x < 184; x += 4) {
+        const dx = x - 96;
+        const dy = y - 96;
+        const distance = Math.hypot(dx, dy);
+        if (distance < 82 || distance > 92) continue;
+        const sector = Math.floor((Math.atan2(dy, dx) + Math.PI) * 12);
+        if (sector % 5 === 0) continue;
+        context.fillStyle = distance > 88 ? "#f1b75e" : "#d66b52";
+        context.fillRect(x, y, 4, 4);
+      }
+    }
+    context.fillStyle = "#f1b75e";
+    for (const [x, y] of [[92, 12], [92, 172], [12, 92], [172, 92]] as const) {
+      context.fillRect(x, y, 8, 8);
+    }
+  });
+
+  createPixelTexture(scene, "gromthar-energy-bolt", 16, 16, (context) => {
+    context.fillStyle = "#66409a";
+    context.fillRect(6, 1, 4, 3);
+    context.fillRect(3, 5, 10, 4);
+    context.fillRect(5, 10, 6, 4);
+    context.fillRect(7, 14, 2, 1);
+    context.fillStyle = "#aa7be0";
+    context.fillRect(6, 3, 4, 2);
+    context.fillRect(4, 6, 8, 3);
+    context.fillRect(6, 10, 4, 3);
+    context.fillStyle = "#e6d8ff";
+    context.fillRect(7, 5, 2, 5);
+    context.fillRect(6, 7, 4, 2);
+  });
+
+  createPixelTexture(scene, "gromthar-impact-burst", 32, 32, (context) => {
+    context.fillStyle = "#8f3f35";
+    context.fillRect(13, 1, 6, 6);
+    context.fillRect(24, 8, 6, 5);
+    context.fillRect(24, 20, 6, 5);
+    context.fillRect(13, 25, 6, 6);
+    context.fillRect(2, 20, 6, 5);
+    context.fillRect(2, 8, 6, 5);
+    context.fillStyle = "#e6784b";
+    context.fillRect(11, 6, 10, 20);
+    context.fillRect(6, 11, 20, 10);
+    context.fillRect(8, 8, 16, 16);
+    context.fillStyle = "#f1b75e";
+    context.fillRect(12, 10, 8, 12);
+    context.fillRect(10, 12, 12, 8);
+    context.fillStyle = "#fff0bc";
+    context.fillRect(14, 13, 4, 6);
+    context.fillRect(12, 15, 8, 2);
+  });
+
   createPixelTexture(scene, "mossvale-tree-ancient-base", 48, 36, (context) => {
     context.fillStyle = "rgba(33, 55, 38, 0.24)";
     context.fillRect(11, 27, 26, 7);
@@ -603,33 +698,77 @@ export function createMossvaleTextures(scene: Phaser.Scene): void {
     context.fillRect(22, 15, 8, 4);
   });
 
-  createPixelTexture(scene, "mossvale-workshop-pad", 164, 96, (context) => {
+  createPixelTexture(scene, "mossvale-workshop-pad", 236, 96, (context) => {
     context.fillStyle = "rgba(28, 42, 34, 0.25)";
-    context.fillRect(2, 4, 160, 90);
+    context.fillRect(2, 4, 232, 90);
     context.fillStyle = "#3c3127";
-    context.fillRect(4, 4, 156, 86);
+    context.fillRect(4, 4, 228, 86);
     context.fillStyle = "#6c533c";
-    context.fillRect(6, 6, 152, 82);
+    context.fillRect(6, 6, 224, 82);
     context.fillStyle = "#87694b";
     for (let y = 10; y < 86; y += 10) {
-      context.fillRect(8, y, 148, 8);
+      context.fillRect(8, y, 220, 8);
       context.fillStyle = "#5d4633";
-      context.fillRect(8, y + 8, 148, 2);
+      context.fillRect(8, y + 8, 220, 2);
       context.fillStyle = "#987956";
       context.fillRect(14 + ((y * 7) % 90), y + 2, 18, 2);
       context.fillStyle = "#87694b";
     }
+    // Worn work zones around the bench and anvil, kept in the same plank palette.
+    context.fillStyle = "rgba(55, 41, 30, 0.26)";
+    context.fillRect(48, 18, 54, 46);
+    context.fillRect(122, 20, 48, 42);
+    context.fillStyle = "rgba(205, 166, 111, 0.22)";
+    context.fillRect(54, 22, 40, 2);
+    context.fillRect(128, 24, 35, 2);
     // Corner stone posts
     context.fillStyle = "#4b554e";
     context.fillRect(4, 4, 10, 10);
-    context.fillRect(150, 4, 10, 10);
+    context.fillRect(222, 4, 10, 10);
     context.fillRect(4, 80, 10, 10);
-    context.fillRect(150, 80, 10, 10);
+    context.fillRect(222, 80, 10, 10);
     context.fillStyle = "#859184";
     context.fillRect(6, 5, 6, 5);
-    context.fillRect(152, 5, 6, 5);
+    context.fillRect(224, 5, 6, 5);
     context.fillRect(6, 81, 6, 5);
-    context.fillRect(152, 81, 6, 5);
+    context.fillRect(224, 81, 6, 5);
+  });
+
+  createPixelTexture(scene, "mossvale-workshop-crate", 28, 26, (ctx) => {
+    ctx.fillStyle = "rgba(24,34,28,.3)"; ctx.fillRect(2,21,24,4);
+    ctx.fillStyle = "#493528"; ctx.fillRect(3,5,22,18);
+    ctx.fillStyle = "#9a6c42"; ctx.fillRect(5,7,18,14);
+    ctx.fillStyle = "#bf9058"; ctx.fillRect(6,8,16,2);
+    ctx.fillStyle = "#62452f"; ctx.fillRect(10,8,2,13); ctx.fillRect(17,8,2,13);
+    ctx.fillStyle = "#d0aa70"; ctx.fillRect(5,19,18,2);
+  });
+  createPixelTexture(scene, "mossvale-workshop-barrel", 22, 28, (ctx) => {
+    ctx.fillStyle = "rgba(24,34,28,.3)"; ctx.fillRect(2,24,18,3);
+    ctx.fillStyle = "#503a2a"; ctx.fillRect(3,4,16,20);
+    ctx.fillStyle = "#95663d"; ctx.fillRect(5,3,12,22);
+    ctx.fillStyle = "#bd8951"; ctx.fillRect(6,5,3,17);
+    ctx.fillStyle = "#566067"; ctx.fillRect(4,7,14,2); ctx.fillRect(4,19,14,2);
+    ctx.fillStyle = "#d6b77b"; ctx.fillRect(7,3,8,1); ctx.fillRect(7,24,8,1);
+  });
+
+  createPixelTexture(scene, "mossvale-weapon-rack", 48, 46, (context) => {
+    context.fillStyle = "rgba(24, 34, 28, 0.3)";
+    context.fillRect(3, 39, 42, 5);
+    context.fillStyle = "#3a291f";
+    context.fillRect(5, 6, 5, 34);
+    context.fillRect(38, 6, 5, 34);
+    context.fillStyle = "#765031";
+    context.fillRect(7, 8, 34, 28);
+    context.fillStyle = "#b88758";
+    context.fillRect(8, 10, 32, 3);
+    context.fillRect(8, 25, 32, 3);
+    context.fillStyle = "#9b6d43";
+    context.fillRect(3, 35, 42, 5);
+    context.fillStyle = "#d1aa71";
+    context.fillRect(4, 35, 40, 2);
+    context.fillStyle = "#d6bf8c";
+    context.fillRect(7, 5, 2, 4);
+    context.fillRect(39, 5, 2, 4);
   });
 
   createPixelTexture(scene, "mossvale-workbench", 56, 32, (context) => {
@@ -721,21 +860,32 @@ export function createMossvaleTextures(scene: Phaser.Scene): void {
   });
 
   createPixelTexture(scene, "mossvale-supply-chest", 24, 22, (context) => {
-    context.fillStyle = "rgba(24, 34, 28, 0.28)";
-    context.fillRect(2, 16, 20, 4);
-    context.fillStyle = "#35261c";
-    context.fillRect(2, 4, 20, 14);
-    context.fillStyle = "#8a5a36";
-    context.fillRect(3, 5, 18, 12);
-    context.fillStyle = "#ae7749";
-    context.fillRect(4, 6, 16, 4);
-    // Iron bands & brass clasp
-    context.fillStyle = "#4d5962";
-    context.fillRect(5, 5, 2, 12);
-    context.fillRect(17, 5, 2, 12);
-    context.fillRect(3, 10, 18, 2);
-    context.fillStyle = "#e0c078";
-    context.fillRect(10, 9, 4, 4);
+    context.fillStyle = "rgba(24, 34, 28, 0.32)";
+    context.fillRect(2, 17, 20, 4);
+    context.fillStyle = "#30251e";
+    context.fillRect(3, 6, 18, 13);
+    // Gently arched lid, shaded end-grain and warm plank face.
+    context.fillRect(5, 4, 14, 3);
+    context.fillRect(7, 3, 10, 2);
+    context.fillStyle = "#a66d40";
+    context.fillRect(4, 7, 16, 10);
+    context.fillStyle = "#c18b54";
+    context.fillRect(6, 5, 12, 3);
+    context.fillRect(5, 8, 2, 8);
+    context.fillStyle = "#74472e";
+    context.fillRect(8, 9, 1, 7);
+    context.fillRect(15, 9, 1, 7);
+    context.fillRect(4, 12, 16, 1);
+    // Brass clasp and iron corner caps give the tiny chest a readable silhouette.
+    context.fillStyle = "#59636a";
+    context.fillRect(4, 7, 2, 3);
+    context.fillRect(18, 7, 2, 3);
+    context.fillRect(4, 15, 2, 3);
+    context.fillRect(18, 15, 2, 3);
+    context.fillStyle = "#e6c979";
+    context.fillRect(10, 10, 4, 4);
+    context.fillStyle = "#fff0b0";
+    context.fillRect(11, 10, 1, 1);
   });
 
   createPixelTexture(scene, "mossvale-town-house-blue", 136, 108, (ctx) => {

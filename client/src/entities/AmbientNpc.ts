@@ -42,44 +42,80 @@ function paintVillagerAccessory(
   bob: number,
 ): void {
   if (style === "smith") {
-    // Dark bandana & heavy leather blacksmith apron
+    // Rust-red headscarf and a visibly layered leather smith's apron.
     ctx.fillStyle = "#6e2c26";
-    ctx.fillRect(x + 26, rowY + 18 + bob, 12, 3);
+    ctx.fillRect(x + 25, rowY + 18 + bob, 14, 3);
+    ctx.fillStyle = "#a94e38";
+    ctx.fillRect(x + 27, rowY + 19 + bob, 8, 1);
     if (direction !== "up") {
-      ctx.fillStyle = "#4d3528";
-      ctx.fillRect(x + 28, rowY + 29 + bob, 8, 10);
+      ctx.fillStyle = "#38281f";
+      ctx.fillRect(x + 27, rowY + 29 + bob, 10, 11);
+      ctx.fillStyle = "#523a2b";
+      ctx.fillRect(x + 28, rowY + 30 + bob, 8, 9);
       ctx.fillStyle = "#7a543c";
-      ctx.fillRect(x + 29, rowY + 30 + bob, 6, 8);
+      ctx.fillRect(x + 28, rowY + 30 + bob, 2, 8);
+      ctx.fillStyle = "#d49b54";
+      ctx.fillRect(x + 30, rowY + 32 + bob, 4, 1);
+      ctx.fillRect(x + 30, rowY + 36 + bob, 4, 1);
+      if (direction === "down") {
+        // Short, work-worn beard frames the lower face without covering the eyes.
+        ctx.fillStyle = "#382c26";
+        ctx.fillRect(x + 29, rowY + 27 + bob, 6, 2);
+        ctx.fillStyle = "#5b473a";
+        ctx.fillRect(x + 30, rowY + 28 + bob, 4, 1);
+      }
     }
     return;
   }
 
   if (style === "merchant") {
-    // Merchant cap
+    // Merchant's cap and tidy brass-edged collar make the stallkeeper read at a glance.
     ctx.fillStyle = "#3c2a24";
     ctx.fillRect(x + 25, rowY + 17 + bob, 14, 4);
     ctx.fillStyle = "#8f4238";
     ctx.fillRect(x + 26, rowY + 18 + bob, 12, 2);
     ctx.fillStyle = "#e0c078";
     ctx.fillRect(x + 31, rowY + 18 + bob, 2, 2);
+    if (direction !== "up") {
+      ctx.fillStyle = "#592f2c";
+      ctx.fillRect(x + 27, rowY + 29 + bob, 10, 3);
+      ctx.fillStyle = "#bd7357";
+      ctx.fillRect(x + 28, rowY + 30 + bob, 8, 1);
+      ctx.fillStyle = "#e3c57d";
+      ctx.fillRect(x + 31, rowY + 31 + bob, 2, 1);
+    }
     return;
   }
 
   if (style === "innkeeper") {
-    // Ordinary barkeep white apron
+    // An apron with shoulder ties and a pocket, rather than a plain white block.
     if (direction !== "up") {
+      ctx.fillStyle = "#71604b";
+      ctx.fillRect(x + 28, rowY + 30 + bob, 2, 4);
+      ctx.fillRect(x + 34, rowY + 30 + bob, 2, 4);
+      ctx.fillRect(x + 27, rowY + 33 + bob, 10, 9);
       ctx.fillStyle = "#d9d1bc";
-      ctx.fillRect(x + 28, rowY + 32 + bob, 8, 9);
+      ctx.fillRect(x + 28, rowY + 33 + bob, 8, 7);
+      ctx.fillStyle = "#b8a98f";
+      ctx.fillRect(x + 30, rowY + 36 + bob, 4, 2);
+      ctx.fillStyle = "#f0e6d0";
+      ctx.fillRect(x + 31, rowY + 36 + bob, 2, 1);
     }
     return;
   }
 
   if (style === "woodlander") {
-    // Ordinary wool cap & neat chin beard (leaving eyes untouched)
+    // A practical wool cap, trail scarf and neat chin beard (eyes remain untouched).
     ctx.fillStyle = "#3b4d37";
     ctx.fillRect(x + 25, rowY + 17 + bob, 14, 4);
     ctx.fillStyle = "#5c7552";
     ctx.fillRect(x + 26, rowY + 18 + bob, 12, 2);
+    if (direction !== "up") {
+      ctx.fillStyle = "#334b3b";
+      ctx.fillRect(x + 27, rowY + 29 + bob, 10, 3);
+      ctx.fillStyle = "#bf8054";
+      ctx.fillRect(x + 29, rowY + 30 + bob, 6, 1);
+    }
     if (direction === "down") {
       ctx.fillStyle = "#5a4d42";
       ctx.fillRect(x + 30, rowY + 27 + bob, 4, 2);
@@ -88,12 +124,17 @@ function paintVillagerAccessory(
   }
 
   if (style === "messenger") {
-    // Cross-body leather satchel strap
+    // Cross-body strap ends in a readable leather mail satchel with brass clasp.
     if (direction !== "up") {
       ctx.fillStyle = "#5c3e2a";
       ctx.fillRect(x + 28, rowY + 29 + bob, 2, 3);
       ctx.fillRect(x + 30, rowY + 32 + bob, 2, 3);
-      ctx.fillRect(x + 32, rowY + 35 + bob, 3, 4);
+      ctx.fillStyle = "#463126";
+      ctx.fillRect(x + 31, rowY + 35 + bob, 6, 6);
+      ctx.fillStyle = "#805637";
+      ctx.fillRect(x + 32, rowY + 36 + bob, 4, 4);
+      ctx.fillStyle = "#d8b46d";
+      ctx.fillRect(x + 33, rowY + 37 + bob, 2, 1);
     }
   }
 }
@@ -306,15 +347,18 @@ export class AmbientNpc extends Phaser.Physics.Arcade.Sprite {
     if (isEvening && this.config.eveningWaypoints !== undefined) {
       const dest =
         this.config.eveningWaypoints[this.config.eveningWaypoints.length - 1];
-      if (dest !== undefined) {
-        this.setPosition(dest.x, dest.y);
+      if (
+        dest !== undefined &&
+        Phaser.Math.Distance.Between(this.x, this.y, dest.x, dest.y) < 6
+      ) {
         this.settledEvening = true;
         this.direction = isSideOnlyStyle(this.config.style) ? "side" : "down";
         this.flipSide = false;
         this.applyPose("idle", 0);
-        this.syncVisuals();
       }
     }
+    this.setVelocity(0, 0);
+    this.syncVisuals();
   }
 
   updateRoutine(time: number, dayPhase: DayPhase = "Morning"): void {
@@ -471,7 +515,6 @@ export const MOSSVALE_AMBIENT_NPCS: readonly AmbientNpcConfig[] = [
     ],
     eveningWaypoints: [
       { x: 1410, y: 890 },
-      { x: 1255, y: 812 },
     ],
     speed: 38,
     pauseMs: 3600,
@@ -549,11 +592,7 @@ export const MOSSVALE_AMBIENT_NPCS: readonly AmbientNpcConfig[] = [
       { x: 255, y: 820 },
       { x: 350, y: 1080 },
     ],
-    eveningWaypoints: [
-      { x: 760, y: 890 },
-      { x: 1160, y: 850 },
-      { x: 1300, y: 820 },
-    ],
+    eveningWaypoints: [{ x: 350, y: 1080 }],
     speed: 44,
     pauseMs: 2800,
     remark: "Old stone markers keep turning up along the west ridge.",

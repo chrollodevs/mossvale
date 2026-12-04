@@ -3,6 +3,11 @@ import Phaser from "phaser";
 import { FoundationScene } from "./scenes/FoundationScene";
 import { HouseInteriorScene } from "./scenes/HouseInteriorScene";
 import { WhisperingHollowScene } from "./scenes/WhisperingHollowScene";
+import { MerebridgeWardScene } from "./scenes/MerebridgeWardScene";
+import { MerebridgeTavernInteriorScene } from "./scenes/MerebridgeTavernInteriorScene";
+import { MerebridgeRiversideInteriorScene } from "./scenes/MerebridgeRiversideInteriorScene";
+import { EchoingDepthsScene } from "./scenes/EchoingDepthsScene";
+import { LowharborScene } from "./scenes/LowharborScene";
 import "./style.css";
 
 new Phaser.Game({
@@ -23,6 +28,6 @@ new Phaser.Game({
       debug: false,
     },
   },
-  scene: [FoundationScene, HouseInteriorScene, WhisperingHollowScene],
+  scene: [FoundationScene, HouseInteriorScene, WhisperingHollowScene, EchoingDepthsScene, LowharborScene, MerebridgeWardScene, MerebridgeTavernInteriorScene, MerebridgeRiversideInteriorScene],
 });
 

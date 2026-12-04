@@ -23,10 +23,11 @@ export class InteractionSystem {
       readonly x: number;
       readonly y: number;
     },
-    private readonly targets: readonly InteractionTarget[],
+    targets: readonly InteractionTarget[],
     private readonly showPrompt: (prompt: string | null) => void,
     private readonly onInteract?: () => void,
   ) {
+    this.targets = [...targets];
     const keyboard = scene.input.keyboard;
     if (keyboard === null) {
       throw new Error("Keyboard input is unavailable for interactions.");
@@ -34,6 +35,17 @@ export class InteractionSystem {
 
     this.keyboard = keyboard;
     this.interactKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+  }
+
+  private readonly targets: InteractionTarget[];
+
+  addTarget(target: InteractionTarget): void {
+    if (!this.targets.includes(target)) this.targets.push(target);
+  }
+
+  removeTarget(target: InteractionTarget): void {
+    const index = this.targets.indexOf(target);
+    if (index >= 0) this.targets.splice(index, 1);
   }
 
   update(): void {

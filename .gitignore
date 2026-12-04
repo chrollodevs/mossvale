@@ -6,3 +6,17 @@ coverage/
 .env.*
 !.env.example
 
+# Local scene and asset inspection output
+.codex-*.png
+.tmp-*.png
+.tmp-lowharbor-preview/
+.tsupgrader/
+
+
+# Original local soundtrack backups
+/Audio/The Forgotten Sanctuary.wav
+/client/public/audio/music/the-forgotten-sanctuary.wav
+/resorces/
+/Pixel Crawler - Free Pack/
+/beach/
+/chatassets/

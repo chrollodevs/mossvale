@@ -10,6 +10,8 @@ import {
   applyExplorerPaletteToPixels,
   type ExplorerBodyDirection,
 } from "./explorerAppearance";
+import { addPixelOutline } from "./characterOutline";
+import { CAPE_DEFINITIONS, type CapeId } from "../systems/CosmeticDefinitions";
 
 export type ExplorerMotion = "idle" | "walk" | "run" | "slice" | "pierce" | "crush" | "hit";
 export type ExplorerFacing = "south" | "north" | "east" | "west";
@@ -237,6 +239,7 @@ export function createExplorerTextures(scene: Phaser.Scene): void {
             FRAME_SIZE,
           );
           applyExplorerPaletteToPixels(imageData.data, palette, direction);
+          addPixelOutline(imageData.data, FRAME_SIZE, FRAME_SIZE);
           context.putImageData(imageData, x, rowY);
 
           const frame = texture.add(
@@ -373,6 +376,7 @@ export function explorerDirectionForFacing(
 export function getExplorerPreviewCanvas(
   scene: Phaser.Scene,
   appearanceId: PlayerAppearanceId,
+  capeId: CapeId | null = null,
 ): HTMLCanvasElement {
   const source = scene.textures
     .get(explorerTextureKey(appearanceId))
@@ -382,7 +386,9 @@ export function getExplorerPreviewCanvas(
   }
 
   const preview = document.createElement("canvas");
-  preview.width = FRAME_SIZE;
+  const cape = capeId === null ? null : CAPE_DEFINITIONS[capeId];
+  const frameCount = cape?.frameDurationsMs.length ?? FRAME_COUNTS.idle;
+  preview.width = FRAME_SIZE * frameCount;
   preview.height = FRAME_SIZE;
   const context = preview.getContext("2d");
   if (context === null) {
@@ -390,7 +396,22 @@ export function getExplorerPreviewCanvas(
   }
 
   context.imageSmoothingEnabled = false;
-  context.drawImage(source, 0, 0, FRAME_SIZE, FRAME_SIZE, 0, 0, FRAME_SIZE, FRAME_SIZE);
+  const rawCapeSource = cape === null ? null : scene.textures.get(cape.textureKey).getSourceImage();
+  if (rawCapeSource !== null && !(rawCapeSource instanceof HTMLImageElement) && !(rawCapeSource instanceof HTMLCanvasElement)) {
+    throw new Error(`The ${cape?.name ?? "selected"} cape preview texture is not an image.`);
+  }
+  const capeSource = rawCapeSource;
+  for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
+    const x = frameIndex * FRAME_SIZE;
+    if (capeSource !== null) {
+      context.drawImage(capeSource, frameIndex * 32, 0, 32, 32, x + 16, 0, 32, 32);
+    }
+    const elapsedBeforeFrame = cape?.frameDurationsMs
+      .slice(0, frameIndex)
+      .reduce((sum, duration) => sum + duration, 0) ?? frameIndex * 360;
+    const bodyFrame = Math.floor(elapsedBeforeFrame / 360) % FRAME_COUNTS.idle;
+    context.drawImage(source, bodyFrame * FRAME_SIZE, 0, FRAME_SIZE, FRAME_SIZE, x, 0, FRAME_SIZE, FRAME_SIZE);
+  }
   return preview;
 }
 

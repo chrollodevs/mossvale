@@ -12,8 +12,11 @@ import {
   canPlaceFurniture,
   snapToFurnitureGrid,
 } from "../systems/HouseCustomization";
+import { FootstepEffects } from "../systems/FootstepEffects";
 import { InteractionSystem } from "../systems/InteractionSystem";
 import { PlayerMovement } from "../systems/PlayerMovement";
+import { Inventory } from "../systems/Inventory";
+import { STORAGE_CHEST_CAPACITY, type StoredChestData } from "../systems/StorageChest";
 import type {
   FurnitureId,
   PlacedFurnitureItem,
@@ -25,10 +28,13 @@ import { createHouseInteriorTextures } from "../world/HouseInteriorArt";
 interface HouseInteriorLaunchData {
   readonly hud: GameHud;
   readonly gameAudio: GameAudioController;
+  readonly inventory: Inventory;
   readonly profile: CharacterProfile;
   readonly placedFurniture: readonly PlacedFurnitureItem[];
   readonly unlockedFurniture: readonly FurnitureId[];
+  readonly houseStorageChests: readonly StoredChestData[];
   readonly onUpdateFurniture: (items: readonly PlacedFurnitureItem[]) => void;
+  readonly onUpdateHouseStorageChests: (items: readonly StoredChestData[]) => void;
   readonly onStoryEvent: (event: ChapterEvent) => void;
   readonly onRest: () => void;
   readonly onLeave: () => void;
@@ -46,8 +52,11 @@ function isHouseInteriorLaunchData(
     value.hud instanceof GameHud &&
     "gameAudio" in value &&
     value.gameAudio instanceof GameAudioController &&
+    "inventory" in value && value.inventory instanceof Inventory &&
     "profile" in value &&
     isCharacterProfile(value.profile) &&
+    "houseStorageChests" in value && Array.isArray(value.houseStorageChests) &&
+    "onUpdateHouseStorageChests" in value && typeof value.onUpdateHouseStorageChests === "function" &&
     "onStoryEvent" in value &&
     typeof value.onStoryEvent === "function" &&
     "onRest" in value &&
@@ -63,11 +72,13 @@ export class HouseInteriorScene extends Phaser.Scene {
   private hud!: GameHud;
   private gameAudio!: GameAudioController;
   private profile!: CharacterProfile;
+  private inventory!: Inventory;
   private onUpdateFurniture!: (items: readonly PlacedFurnitureItem[]) => void;
   private onStoryEvent!: (event: ChapterEvent) => void;
   private onRest!: () => void;
   private onLeave!: () => void;
   private movement!: PlayerMovement;
+  private footstepEffects!: FootstepEffects;
   private interactions!: InteractionSystem;
   private player!: TemporaryExplorer;
   private playerNameplate!: CharacterNameplate;
@@ -77,12 +88,18 @@ export class HouseInteriorScene extends Phaser.Scene {
   private blockers!: Phaser.Physics.Arcade.StaticGroup;
   private placedFurniture: PlacedFurnitureItem[] = [];
   private unlockedFurniture: readonly FurnitureId[] = [];
+  private houseStorageChests: StoredChestData[] = [];
+  private readonly chestInventories = new Map<string, Inventory>();
+  private readonly chestInventoryUnsubscribes = new Map<string, () => void>();
+  private readonly chestTargets = new Map<string, import("../systems/InteractionSystem").InteractionTarget>();
+  private onUpdateHouseStorageChests!: (items: readonly StoredChestData[]) => void;
   private furnitureSprites = new Map<string, Phaser.GameObjects.Image>();
   private furnitureColliders = new Map<string, Phaser.GameObjects.Rectangle>();
   private decorateMode = false;
   private selectedCatalogIndex = 0;
   private decorateBanner!: Phaser.GameObjects.Text;
   private ghostPreview!: Phaser.GameObjects.Image;
+  private ghostFootprint!: Phaser.GameObjects.Graphics;
   private decorateKey!: Phaser.Input.Keyboard.Key;
   private removeKey!: Phaser.Input.Keyboard.Key;
   private cycleKey!: Phaser.Input.Keyboard.Key;
@@ -100,10 +117,13 @@ export class HouseInteriorScene extends Phaser.Scene {
 
     this.hud = data.hud;
     this.gameAudio = data.gameAudio;
+    this.inventory = data.inventory;
     this.profile = data.profile;
     this.placedFurniture = [...data.placedFurniture];
-    this.unlockedFurniture = data.unlockedFurniture;
+    this.unlockedFurniture = [...new Set([...data.unlockedFurniture, "storage_chest" as const])];
+    this.houseStorageChests = [...data.houseStorageChests];
     this.onUpdateFurniture = data.onUpdateFurniture;
+    this.onUpdateHouseStorageChests = data.onUpdateHouseStorageChests;
     this.onStoryEvent = data.onStoryEvent;
     this.onRest = data.onRest;
     this.onLeave = data.onLeave;
@@ -111,6 +131,24 @@ export class HouseInteriorScene extends Phaser.Scene {
     this.selectedCatalogIndex = 0;
     this.furnitureSprites.clear();
     this.furnitureColliders.clear();
+    this.chestInventories.clear();
+    this.chestInventoryUnsubscribes.clear();
+    this.chestTargets.clear();
+
+    let repairedHouseChestData = false;
+    for (const item of this.placedFurniture) {
+      if (item.furnitureId !== "storage_chest") continue;
+      if (!this.houseStorageChests.some((chest) => chest.id === item.id)) {
+        this.houseStorageChests.push({ id: item.id, x: item.x, y: item.y, slots: [], location: "house" });
+        repairedHouseChestData = true;
+      }
+    }
+    for (const chest of this.houseStorageChests) {
+      const inventory = new Inventory(STORAGE_CHEST_CAPACITY);
+      inventory.restore(chest.slots);
+      this.chestInventories.set(chest.id, inventory);
+    }
+    if (repairedHouseChestData) this.onUpdateHouseStorageChests(this.houseStorageChests);
 
     createHouseInteriorTextures(this);
 
@@ -155,12 +193,19 @@ export class HouseInteriorScene extends Phaser.Scene {
     const table = this.add.image(480, 286, "house-interior-table");
     table.setOrigin(0.5, 0.65);
     table.setDepth(310);
+    if (this.textures.exists("pack-interior-bed")) {
+      this.add
+        .image(812, 366, "pack-interior-bed")
+        .setOrigin(0.5)
+        .setDepth(366);
+    }
 
     this.physics.world.setBounds(0, 0, 960, 540);
     this.blockers = this.physics.add.staticGroup();
     this.addFurnitureBlocker(this.blockers, 150, 164, 92, 48);
     this.addFurnitureBlocker(this.blockers, 810, 158, 108, 38);
     this.addFurnitureBlocker(this.blockers, 480, 293, 104, 37);
+    this.addFurnitureBlocker(this.blockers, 812, 366, 26, 34);
 
     this.placedFurniture.forEach((item) => this.spawnPlacedFurniture(item));
 
@@ -178,6 +223,7 @@ export class HouseInteriorScene extends Phaser.Scene {
     this.player.setCollideWorldBounds(true);
     this.physics.add.collider(this.player, this.blockers);
     this.movement = new PlayerMovement(this, this.player);
+    this.footstepEffects = new FootstepEffects(this);
     this.interactions = new InteractionSystem(
       this,
       this.player,
@@ -207,6 +253,9 @@ export class HouseInteriorScene extends Phaser.Scene {
       (prompt) => this.hud.setInteractionPrompt(prompt),
       () => this.gameAudio.playInteraction(),
     );
+    this.placedFurniture
+      .filter((item) => item.furnitureId === "storage_chest")
+      .forEach((item) => this.addHouseChestTarget(item));
 
     const keyboard = this.input.keyboard;
     if (keyboard !== null) {
@@ -233,6 +282,7 @@ export class HouseInteriorScene extends Phaser.Scene {
       .setAlpha(0.7)
       .setDepth(8900)
       .setVisible(false);
+    this.ghostFootprint = this.add.graphics().setDepth(8899).setVisible(false);
 
     this.input.on(Phaser.Input.Events.POINTER_DOWN, this.handlePointerPlace, this);
     this.hud.showNotice("Press C to decorate your cottage.");
@@ -248,6 +298,14 @@ export class HouseInteriorScene extends Phaser.Scene {
     this.movement.update(time);
     this.gameAudio.updateFootsteps(
       delta,
+      this.movement.isMoving,
+      this.movement.isSprinting,
+      "wood",
+    );
+    this.footstepEffects.update(
+      delta,
+      this.player.x,
+      this.player.y,
       this.movement.isMoving,
       this.movement.isSprinting,
       "wood",
@@ -272,18 +330,32 @@ export class HouseInteriorScene extends Phaser.Scene {
         this.removeNearestFurniture();
       }
 
-      const pointer = this.input.activePointer;
-      const sx = snapToFurnitureGrid(pointer.worldX);
-      const sy = snapToFurnitureGrid(pointer.worldY);
-      const currentId =
-        this.unlockedFurniture[this.selectedCatalogIndex] ?? "oak_table";
-      this.ghostPreview
-        .setTexture(`furniture-${currentId}`)
-        .setPosition(sx, sy)
-        .setVisible(true);
+      this.updateFurniturePreview(this.input.activePointer);
+    }
+  }
 
-      const valid = canPlaceFurniture(sx, sy, currentId, this.placedFurniture);
-      this.ghostPreview.setTint(valid ? 0x9be3a0 : 0xf07c67);
+  private updateFurniturePreview(pointer: Phaser.Input.Pointer): void {
+    const worldPointer = pointer.positionToCamera(this.cameras.main);
+    if (!(worldPointer instanceof Phaser.Math.Vector2)) return;
+    const sx = snapToFurnitureGrid(worldPointer.x);
+    const sy = snapToFurnitureGrid(worldPointer.y);
+    const currentId = this.unlockedFurniture[this.selectedCatalogIndex] ?? "oak_table";
+    this.ghostPreview
+      .setTexture(currentId === "storage_chest" ? "storage-chest-closed" : `furniture-${currentId}`)
+      .setOrigin(0.5, currentId === "storage_chest" ? 1 : 0.5)
+      .setScale(currentId === "storage_chest" ? 0.09 : 1)
+      .setPosition(sx, sy)
+      .setVisible(true);
+
+    const valid = canPlaceFurniture(sx, sy, currentId, this.placedFurniture);
+    this.ghostPreview.setTint(valid ? 0x9be3a0 : 0xf07c67);
+    this.ghostFootprint.clear();
+    this.ghostFootprint.setVisible(currentId === "storage_chest");
+    if (currentId === "storage_chest") {
+      this.ghostFootprint.fillStyle(valid ? 0x7dda9d : 0xf06d67, 0.28);
+      this.ghostFootprint.fillRect(sx - 14, sy - 12, 28, 12);
+      this.ghostFootprint.lineStyle(2, valid ? 0x9bebb3 : 0xff9e8d, 0.9);
+      this.ghostFootprint.strokeRect(sx - 14, sy - 12, 28, 12);
     }
   }
 
@@ -291,6 +363,7 @@ export class HouseInteriorScene extends Phaser.Scene {
     this.decorateMode = !this.decorateMode;
     this.decorateBanner.setVisible(this.decorateMode);
     this.ghostPreview.setVisible(this.decorateMode);
+    if (!this.decorateMode) this.ghostFootprint.setVisible(false);
     if (this.decorateMode) {
       this.hud.setInteractionPrompt(null);
       this.updateDecorateBanner();
@@ -311,25 +384,66 @@ export class HouseInteriorScene extends Phaser.Scene {
       return;
     }
 
-    const sx = snapToFurnitureGrid(pointer.worldX);
-    const sy = snapToFurnitureGrid(pointer.worldY);
+    const worldPointer = pointer.positionToCamera(this.cameras.main);
+    if (!(worldPointer instanceof Phaser.Math.Vector2)) return;
+    const sx = snapToFurnitureGrid(worldPointer.x);
+    const sy = snapToFurnitureGrid(worldPointer.y);
     const currentId =
       this.unlockedFurniture[this.selectedCatalogIndex] ?? "oak_table";
+    this.updateFurniturePreview(pointer);
 
     if (!canPlaceFurniture(sx, sy, currentId, this.placedFurniture)) {
       this.hud.showNotice("Cannot place furniture there.");
       return;
     }
 
+    const chestStackIndex = currentId === "storage_chest"
+      ? this.inventory.getSnapshot().slots.findIndex((stack) => stack?.itemId === "storage_chest")
+      : -1;
+    const chestStack = chestStackIndex < 0 ? null : this.inventory.getSnapshot().slots[chestStackIndex] ?? null;
+    const carriedRecord = chestStack?.instanceId === undefined
+      ? undefined
+      : this.houseStorageChests.find((record) => record.id === chestStack.instanceId && record.location === "carried");
+    if (chestStack?.instanceId !== undefined && carriedRecord === undefined) {
+      this.hud.showNotice("This chest's saved contents could not be found; it has been left in your pack.");
+      return;
+    }
+    const chestId = carriedRecord?.id ?? `house-chest-${globalThis.crypto.randomUUID().replace(/-/g, "")}`;
     const item: PlacedFurnitureItem = {
-      id: `furn-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: currentId === "storage_chest"
+        ? chestId
+        : `furn-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       furnitureId: currentId,
       x: sx,
       y: sy,
     };
+    if (currentId === "storage_chest") {
+      const chest: StoredChestData = {
+        ...(carriedRecord ?? { id: item.id, x: sx, y: sy, slots: [] }),
+        x: sx,
+        y: sy,
+        location: "house",
+      };
+      this.houseStorageChests = this.houseStorageChests.filter((record) => record.id !== item.id);
+      this.houseStorageChests.push(chest);
+      const inventory = new Inventory(STORAGE_CHEST_CAPACITY);
+      inventory.restore(chest.slots);
+      this.chestInventories.set(item.id, inventory);
+      this.onUpdateHouseStorageChests(this.houseStorageChests);
+    }
     this.placedFurniture.push(item);
     this.spawnPlacedFurniture(item);
+    if (currentId === "storage_chest") this.addHouseChestTarget(item);
     this.onUpdateFurniture(this.placedFurniture);
+    if (chestStack !== null) {
+      const removed = chestStack.instanceId === undefined
+        ? this.inventory.removeFromSlot(chestStackIndex, 1).ok
+        : this.inventory.removeInstance("storage_chest", chestStack.instanceId);
+      if (!removed) {
+        this.hud.showNotice("The chest changed before it could be placed.");
+        return;
+      }
+    }
     this.gameAudio.playUiConfirm();
   };
 
@@ -351,6 +465,12 @@ export class HouseInteriorScene extends Phaser.Scene {
       return;
     }
 
+    const selected = this.placedFurniture[nearestIndex];
+    if (selected?.furnitureId === "storage_chest") {
+      this.hud.showNotice("Open the chest and choose Recover chest to carry it safely.");
+      return;
+    }
+
     const [removed] = this.placedFurniture.splice(nearestIndex, 1);
     if (removed !== undefined) {
       this.furnitureSprites.get(removed.id)?.destroy();
@@ -360,6 +480,16 @@ export class HouseInteriorScene extends Phaser.Scene {
         this.blockers.remove(col, true, true);
         this.furnitureColliders.delete(removed.id);
       }
+      if (removed.furnitureId === "storage_chest") {
+        const target = this.chestTargets.get(removed.id);
+        if (target !== undefined) this.interactions.removeTarget(target);
+        this.chestTargets.delete(removed.id);
+        this.chestInventoryUnsubscribes.get(removed.id)?.();
+        this.chestInventoryUnsubscribes.delete(removed.id);
+        this.chestInventories.delete(removed.id);
+        this.houseStorageChests = this.houseStorageChests.filter((chest) => chest.id !== removed.id);
+        this.onUpdateHouseStorageChests(this.houseStorageChests);
+      }
       this.onUpdateFurniture(this.placedFurniture);
       this.gameAudio.playUiConfirm();
     }
@@ -367,15 +497,20 @@ export class HouseInteriorScene extends Phaser.Scene {
 
   private spawnPlacedFurniture(item: PlacedFurnitureItem): void {
     const def = FURNITURE_CATALOG[item.furnitureId];
-    const sprite = this.add
-      .image(item.x, item.y, `furniture-${item.furnitureId}`)
-      .setOrigin(0.5, 0.5)
+    const isChest = item.furnitureId === "storage_chest";
+    const sprite = this.add.image(
+      item.x,
+      item.y,
+      isChest ? "storage-chest-closed" : `furniture-${item.furnitureId}`,
+    )
+      .setOrigin(0.5, isChest ? 1 : 0.5)
+      .setScale(isChest ? 0.09 : 1)
       .setDepth(def.solid ? item.y : -975);
     this.furnitureSprites.set(item.id, sprite);
 
     if (def.solid) {
       const col = this.add
-        .rectangle(item.x, item.y + 4, def.width - 4, def.height - 8, 0, 0)
+        .rectangle(item.x, isChest ? item.y - 6 : item.y + 4, isChest ? 28 : def.width - 4, isChest ? 12 : def.height - 8, 0, 0)
         .setVisible(false);
       this.physics.add.existing(col, true);
       this.blockers.add(col);
@@ -383,8 +518,87 @@ export class HouseInteriorScene extends Phaser.Scene {
     }
   }
 
+  private addHouseChestTarget(item: PlacedFurnitureItem): void {
+    const target: import("../systems/InteractionSystem").InteractionTarget = {
+      position: { x: item.x, y: item.y },
+      action: "Open house chest",
+      priority: 3,
+      canInteract: () => !this.decorateMode,
+      interact: () => this.openHouseChest(item.id),
+    };
+    this.chestTargets.set(item.id, target);
+    this.interactions.addTarget(target);
+  }
+
+  private openHouseChest(id: string): void {
+    const inventory = this.chestInventories.get(id);
+    const sprite = this.furnitureSprites.get(id);
+    if (inventory === undefined || sprite === undefined) return;
+    sprite.setTexture("storage-chest-open");
+    this.gameAudio.playContainer();
+    this.chestInventoryUnsubscribes.get(id)?.();
+    const persistSlots = (slots: readonly import("../systems/Inventory").InventorySlot[]): void => {
+      this.houseStorageChests = this.houseStorageChests.map((chest) =>
+        chest.id === id ? { ...chest, slots } : chest,
+      );
+      this.onUpdateHouseStorageChests(this.houseStorageChests);
+    };
+    this.chestInventoryUnsubscribes.set(id, inventory.subscribe(({ slots }) => persistSlots(slots)));
+    this.hud.openChestStorage(inventory, () => {
+      if (sprite.active) sprite.setTexture("storage-chest-closed");
+      this.chestInventoryUnsubscribes.get(id)?.();
+      this.chestInventoryUnsubscribes.delete(id);
+      persistSlots(inventory.getSnapshot().slots);
+    }, () => this.recoverHouseChest(id, inventory));
+  }
+
+  private recoverHouseChest(id: string, chestInventory: Inventory): boolean {
+    if (!this.hud.isPickaxeEquipped ||
+      !this.inventory.getSnapshot().slots.some((slot) => slot?.itemId === "explorer_pick")) {
+      this.hud.showNotice("Equip your Ironwood Pickaxe before breaking this chest.");
+      return false;
+    }
+    const itemIndex = this.placedFurniture.findIndex((item) => item.id === id && item.furnitureId === "storage_chest");
+    const item = this.placedFurniture[itemIndex];
+    if (item === undefined) return false;
+    const record = this.houseStorageChests.find((entry) => entry.id === id);
+    if (record === undefined) return false;
+    const carried: StoredChestData = {
+      ...record,
+      slots: chestInventory.getSnapshot().slots,
+      location: "carried",
+    };
+    const recovered = this.inventory.addInstance("storage_chest", id, () => {
+      this.houseStorageChests = this.houseStorageChests.map((entry) => entry.id === id ? carried : entry);
+      this.placedFurniture.splice(itemIndex, 1);
+      this.furnitureSprites.get(id)?.destroy();
+      this.furnitureSprites.delete(id);
+      const blocker = this.furnitureColliders.get(id);
+      if (blocker !== undefined) {
+        this.blockers.remove(blocker, true, true);
+        this.furnitureColliders.delete(id);
+      }
+      const target = this.chestTargets.get(id);
+      if (target !== undefined) this.interactions.removeTarget(target);
+      this.chestTargets.delete(id);
+      this.onUpdateHouseStorageChests(this.houseStorageChests);
+      this.onUpdateFurniture(this.placedFurniture);
+    });
+    if (!recovered.ok) {
+      this.hud.showNotice(recovered.reason === "full"
+        ? "Your pack is full. The chest remains safely in place."
+        : "This chest is already carried in your pack.");
+      return false;
+    }
+    this.gameAudio.playMine();
+    this.gameAudio.playContainer();
+    this.hud.showNotice("Chest recovered with every stored item intact.");
+    return true;
+  }
+
   private readonly leaveHouse = (): void => {
     this.hud.setInteractionPrompt(null);
+    this.gameAudio.playDoor();
     this.scene.stop();
     this.onLeave();
   };
@@ -424,6 +638,8 @@ export class HouseInteriorScene extends Phaser.Scene {
 
   private handleShutdown(): void {
     this.input.off(Phaser.Input.Events.POINTER_DOWN, this.handlePointerPlace, this);
+    this.chestInventoryUnsubscribes.forEach((unsubscribe) => unsubscribe());
+    this.chestInventoryUnsubscribes.clear();
     this.interactions.destroy();
     this.hud.setInteractionPrompt(null);
   }

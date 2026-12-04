@@ -43,13 +43,17 @@ test("audio settings persist music and sfx volumes independently", () => {
   assert.equal(afterMusic.musicEnabled, false);
   assert.equal(afterMusic.sfxVolume, DEFAULT_AUDIO_SETTINGS.sfxVolume);
   assert.equal(afterMusic.sfxEnabled, DEFAULT_AUDIO_SETTINGS.sfxEnabled);
+  assert.equal(afterMusic.ambientVolume, DEFAULT_AUDIO_SETTINGS.ambientVolume);
+  assert.equal(afterMusic.ambientEnabled, DEFAULT_AUDIO_SETTINGS.ambientEnabled);
 
-  saveAudioSettings({ sfxVolume: 0.85, sfxEnabled: true }, storage);
+  saveAudioSettings({ sfxVolume: 0.85, sfxEnabled: true, ambientVolume: 0.32, ambientEnabled: false }, storage);
   const afterSfx = loadAudioSettings(storage);
   assert.equal(afterSfx.musicVolume, 0.45);
   assert.equal(afterSfx.musicEnabled, false);
   assert.equal(afterSfx.sfxVolume, 0.85);
   assert.equal(afterSfx.sfxEnabled, true);
+  assert.equal(afterSfx.ambientVolume, 0.32);
+  assert.equal(afterSfx.ambientEnabled, false);
 });
 
 test("audio settings clamp invalid volumes and recover from corrupt JSON", () => {
@@ -63,11 +67,11 @@ test("audio settings clamp invalid volumes and recover from corrupt JSON", () =>
   assert.deepEqual(loadAudioSettings(storage), DEFAULT_AUDIO_SETTINGS);
 });
 
-test("Mossvale soundtrack library includes all 6 unique tracks with zone assignments", () => {
+test("soundtrack library includes distinct regional and combat tracks", () => {
   const tracks = createMossvaleTracks("/");
-  assert.equal(tracks.length, 6);
+  assert.equal(tracks.length, 9);
   const sources = new Set(tracks.map((t) => t.src));
-  assert.equal(sources.size, 6);
+  assert.equal(sources.size, tracks.length);
 
   const village = tracks.filter((t) => t.zones?.includes("village"));
   const exploration = tracks.filter((t) => t.zones?.includes("exploration"));
@@ -79,6 +83,18 @@ test("Mossvale soundtrack library includes all 6 unique tracks with zone assignm
   assert.equal(mystery.length, 2);
   assert.equal(combat.length, 1);
   assert.equal(boss.length, 1);
+  const hollow = tracks.find((t) => t.id === "the-forgotten-sanctuary");
+  const hollowCombat = tracks.find((t) => t.id === "the-world-beneath");
+  const lowharbor = tracks.find((t) => t.id === "lowharbor-coast-theme");
+  assert.equal(hollow?.src, "/audio/music/the-forgotten-sanctuary.wav");
+  assert.deepEqual(hollow?.zones, ["whispering-hollow"]);
+  assert.equal(hollow?.loop, true);
+  assert.equal(hollowCombat?.src, "/audio/music/the-world-beneath.mp3");
+  assert.deepEqual(hollowCombat?.zones, ["hollow-combat"]);
+  assert.equal(hollowCombat?.loop, true);
+  assert.equal(lowharbor?.src, "/audio/music/lowharbor-theme.mp3");
+  assert.deepEqual(lowharbor?.zones, ["lowharbor"]);
+  assert.equal(lowharbor?.loop, true);
 });
 
 test("character and boss vocalizations resolve to public sfx asset paths", async () => {

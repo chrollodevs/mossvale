@@ -1,0 +1,82 @@
+{
+  "source": "chatassets/Gothic Dungeon Wall Tileset.png",
+  "sourceSha256": "09ea2768bc0ee01cf50a266e294c21d6bebd53c7a5de35abd8b2954b8d8650f2",
+  "sourceDimensions": "1536x1024",
+  "alphaThreshold": 40,
+  "extraction": "Five alpha-connected wall panels with 2px transparent padding; source artwork is not resized or recolored.",
+  "panels": [
+    {
+      "file": "ossuary-wall-panel-01.png",
+      "sourceBounds": [
+        53,
+        46,
+        416,
+        416
+      ],
+      "outputDimensions": "420x420",
+      "opaquePixels": 169236
+    },
+    {
+      "file": "ossuary-wall-panel-02.png",
+      "sourceBounds": [
+        560,
+        46,
+        417,
+        417
+      ],
+      "outputDimensions": "421x421",
+      "opaquePixels": 165577
+    },
+    {
+      "file": "ossuary-wall-panel-03.png",
+      "sourceBounds": [
+        1071,
+        46,
+        413,
+        417
+      ],
+      "outputDimensions": "417x421",
+      "opaquePixels": 166718
+    },
+    {
+      "file": "ossuary-wall-panel-04.png",
+      "sourceBounds": [
+        252,
+        537,
+        456,
+        409
+      ],
+      "outputDimensions": "460x413",
+      "opaquePixels": 171783
+    },
+    {
+      "file": "ossuary-wall-panel-05.png",
+      "sourceBounds": [
+        808,
+        537,
+        452,
+        409
+      ],
+      "outputDimensions": "456x413",
+      "opaquePixels": 173681
+    }
+  ],
+  "composite": {
+    "file": "north-wall-strip.png",
+    "sequence": [
+      "ossuary-wall-panel-01.png",
+      "ossuary-wall-panel-02.png",
+      "ossuary-wall-panel-01.png",
+      "ossuary-wall-panel-03.png",
+      "ossuary-wall-panel-04.png",
+      "ossuary-wall-panel-02.png",
+      "ossuary-wall-panel-05.png",
+      "ossuary-wall-panel-01.png",
+      "ossuary-wall-panel-02.png"
+    ],
+    "dimensions": "3824x421",
+    "sourcePixelScale": 1,
+    "joins": "4px overlap uses transparent extraction padding only; source artwork pixels remain unscaled and unaltered.",
+    "runtimeScale": 0.35
+  }
+}

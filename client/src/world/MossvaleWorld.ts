@@ -25,7 +25,13 @@ export interface EnemySpawnPoint {
     | "orc_raider"
     | "orc_rogue"
     | "orc_warrior"
-    | "hollow_overlord";
+    | "hollow_overlord"
+    | "echo_skirmisher"
+    | "echo_archivist"
+    | "echo_guardian"
+    | "echo_warden"
+    | "necromancer"
+    | "cave_bat";
   readonly x: number;
   readonly y: number;
 }
@@ -64,14 +70,17 @@ interface WorldProps {
   readonly gatherableResources: readonly GatherableResource[];
   readonly supplyCaches: readonly SupplyCache[];
   readonly houseDoor: Point;
+  readonly crookedLanternDoor: Point;
   readonly sign: Point;
   readonly townBoard: Point;
   readonly bridgeKeeperPos: Point;
   readonly workshopStation: Point;
+  readonly weaponRackStation: Point;
   readonly barbecueGrill: Point;
   readonly ancientWaystone: Point;
   readonly campFirePos: Point;
   readonly eastPassExit: Point;
+  readonly westPassExit: Point;
   readonly enemySpawns: readonly EnemySpawnPoint[];
   readonly nightGlows: readonly Phaser.GameObjects.Image[];
   readonly width: number;
@@ -79,7 +88,17 @@ interface WorldProps {
 }
 
 const paths: readonly (readonly Point[])[] = [
+  // New inn approach joins the existing north trail to the town-square route.
+  [
+    { x: 990, y: 400 },
+    { x: 990, y: 540 },
+    { x: 960, y: 620 },
+    { x: 760, y: 740 },
+  ],
   // West woodland path -> Homestead -> Noura -> Town Square
+  [
+    { x: 360, y: 416 }, { x: 394, y: 424 }, { x: 428, y: 420 },
+  ],
   [
     { x: 200, y: 980 },
     { x: 240, y: 760 },
@@ -224,10 +243,16 @@ export function getMossvaleSurfaceAt(x: number, y: number): FootstepSurface {
     return "wood";
   }
   const inTownPlaza = x >= 896 && x <= 1424 && y >= 720 && y <= 1040;
+  const inTavernHearthPath = x >= 816 && x < 896 && y >= 688 && y < 752;
   const inMarketTerrace = x >= 1424 && x <= 1616 && y >= 784 && y <= 1008;
   const inSunkenRuins = x >= 2336 && x <= 2624 && y >= 416 && y <= 624;
-  if (inTownPlaza || inMarketTerrace || inSunkenRuins) {
+  if (inTownPlaza || inTavernHearthPath || inMarketTerrace || inSunkenRuins) {
     return "stone";
+  }
+  const hearthWear =
+    ((x - 854) / 48) ** 2 + ((y - 650) / 28) ** 2 <= 1;
+  if (hearthWear) {
+    return "dirt";
   }
   if (distanceFromPath({ x, y }) < 27) {
     return "dirt";
@@ -251,10 +276,14 @@ function fillGroundCell(
   const pathDistance = distanceFromPath(center) + edgeVariation;
 
   if (pathDistance < 27) {
-    const pathColors = ["#a77b4c", "#b18452", "#b98c57", "#a47a4e"];
+    const pathColors = ["#a77b4c", "#b18452", "#b98c57", "#a47a4e", "#9b754b", "#c09560"];
     context.fillStyle =
       pathColors[seed % pathColors.length] ?? pathColors[0] ?? "#ad8251";
     context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
+    if (seed % 7 === 0) {
+      context.fillStyle = "rgba(76, 57, 39, 0.24)";
+      context.fillRect(x, y + 3, 4, 1);
+    }
     if (seed % 13 === 0) {
       context.fillStyle = "#d0a76e";
       context.fillRect(x, y + 1, 3, 1);
@@ -265,16 +294,97 @@ function fillGroundCell(
     return;
   }
 
-  context.fillStyle =
-    seed % 11 === 0 ? "#4f7848" : seed % 17 === 0 ? "#5a844e" : "#557f4b";
+  const clearingDistance =
+    ((center.x - 840) / 92) ** 2 + ((center.y - 628) / 62) ** 2;
+  const clearingEdge = 1 + ((seed % 9) - 4) / 90;
+  if (clearingDistance <= clearingEdge) {
+    const wornGround =
+      ((center.x - 854) / 48) ** 2 + ((center.y - 650) / 28) ** 2 <= 1;
+    if (wornGround) {
+      const earthColors = ["#96754d", "#a17e51", "#8d6c48", "#a78355"];
+      context.fillStyle =
+        earthColors[seed % earthColors.length] ?? "#96754d";
+      context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
+      if (seed % 17 === 0) {
+        context.fillStyle = "#6c694b";
+        context.fillRect(x + 1, y + 1, 2, 1);
+      }
+    } else {
+      const clearingGrass = ["#5b7949", "#617f4d", "#567548", "#66814f"];
+      context.fillStyle =
+        clearingGrass[seed % clearingGrass.length] ?? "#5b7949";
+      context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
+      if (seed % 23 === 0) {
+        context.fillStyle = "#8f9857";
+        context.fillRect(x + 1, y + 1, 2, 1);
+      }
+    }
+    return;
+  }
+
+  const inSunkenRuins =
+    center.x >= 2336 && center.x <= 2624 && center.y >= 416 && center.y <= 624;
+  if (inSunkenRuins) {
+    // Broken, moss-softened paving distinguishes the old ruin court from the
+    // living woodland around it without covering the established footpaths.
+    const ruinSeed = hash(Math.floor(column / 4), Math.floor(row / 4));
+    const stoneColors = ["#777a6c", "#858575", "#6c7467", "#92907d"];
+    context.fillStyle =
+      stoneColors[ruinSeed % stoneColors.length] ?? "#777a6c";
+    context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
+    if (ruinSeed % 7 === 0) {
+      context.fillStyle = "#52664d";
+      context.fillRect(x, y + 1, 3, 2);
+      context.fillStyle = "#a3a087";
+      context.fillRect(x + 3, y, 1, 1);
+    } else if (ruinSeed % 11 === 0) {
+      context.fillStyle = "#596052";
+      context.fillRect(x + 1, y, 1, 4);
+    }
+    return;
+  }
+
+  const inEastWoods =
+    center.x >= 1952 && center.x <= 2320 && center.y >= 80 && center.y <= 1536;
+  const inSouthMeadow =
+    center.x >= 320 && center.x <= 880 && center.y >= 1280 && center.y <= 1940;
+  const grassColors = inEastWoods
+    ? ["#4d744b", "#456b46", "#55794d", "#496c48"]
+    : inSouthMeadow
+      ? ["#66824d", "#718951", "#5f7b49", "#7a8c53"]
+      : ["#557f4b", "#4f7848", "#5a844e", "#547c4a"];
+  context.fillStyle = grassColors[seed % grassColors.length] ?? "#557f4b";
   context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
+  if (seed % 37 === 0) {
+    context.fillStyle = inSouthMeadow ? "#81965a" : "#648653";
+    context.fillRect(x + (seed % 3), y + 1, 2, 1);
+  } else if (seed % 53 === 0) {
+    context.fillStyle = "rgba(39, 67, 43, 0.28)";
+    context.fillRect(x + 1, y + 2, 3, 1);
+  }
 
   const tileSeed = hash(Math.floor(column / 4), Math.floor(row / 4));
-  if (column % 4 === 1 && row % 4 === 1 && tileSeed % 19 === 0) {
-    context.fillStyle = "#477448";
+  if (inEastWoods && column % 4 === 1 && row % 4 === 1 && tileSeed % 13 === 0) {
+    context.fillStyle = "#3f6345";
     context.fillRect(x, y + 2, 4, 2);
     context.fillRect(x + 2, y, 2, 3);
-    context.fillStyle = "#83a65a";
+    context.fillStyle = "#88a05a";
+    context.fillRect(x + 2, y + 1, 2, 2);
+  } else if (
+    inSouthMeadow &&
+    column % 4 === 2 &&
+    row % 4 === 1 &&
+    tileSeed % 23 === 0
+  ) {
+    context.fillStyle = "#8d9658";
+    context.fillRect(x, y + 1, 4, 2);
+    context.fillStyle = "#c1b36e";
+    context.fillRect(x + 1, y, 2, 1);
+  } else if (column % 4 === 1 && row % 4 === 1 && tileSeed % 19 === 0) {
+    context.fillStyle = inEastWoods ? "#426b47" : "#477448";
+    context.fillRect(x, y + 2, 4, 2);
+    context.fillRect(x + 2, y, 2, 3);
+    context.fillStyle = inEastWoods ? "#83a05a" : "#83a65a";
     context.fillRect(x + 2, y + 1, 2, 2);
   } else if (
     column % 4 === 2 &&
@@ -425,8 +535,8 @@ function createGroundTexture(scene: Phaser.Scene): void {
             if (tx >= 960 && tx < 1088 && ty >= 720 && ty < 752) {
               return true;
             }
-            // Tavern Barbecue Patio on the west side of The Crooked Lantern
-            if (tx >= 816 && tx < 896 && ty >= 736 && ty < 816) {
+            // Short stone path connects the wooded tavern hearth to the plaza.
+            if (tx >= 816 && tx < 896 && ty >= 688 && ty < 752) {
               return true;
             }
             if (tx >= 1232 && tx < 1376 && ty >= 720 && ty < 752) {
@@ -439,8 +549,8 @@ function createGroundTexture(scene: Phaser.Scene): void {
             return false;
           };
 
-          for (let ty = 704; ty < 1056; ty += TILE_SIZE) {
-            for (let tx = 880; tx < 1632; tx += TILE_SIZE) {
+          for (let ty = 672; ty < 1056; ty += TILE_SIZE) {
+            for (let tx = 736; tx < 1632; tx += TILE_SIZE) {
               if (!isPlazaTile(tx, ty)) {
                 continue;
               }
@@ -718,13 +828,18 @@ function addTree(
   y: number,
   kind: "oak" | "pine" | "blossom" | "ancient",
 ): void {
+  const variation = hash(x, y) % 3;
+  const treeScale = variation === 0 ? 1.2 : variation === 1 ? 1.08 : 0.98;
   scene.add
     .image(x, y, `mossvale-tree-${kind}-base`)
     .setOrigin(0.5, 0.92)
+    .setScale(treeScale, treeScale)
     .setDepth(y);
   const canopy = scene.add
     .image(x, y - 1.6, `mossvale-tree-${kind}-canopy`)
     .setOrigin(0.5, 1)
+    .setScale(treeScale, treeScale)
+    .setTint(kind === "oak" && variation === 0 ? 0xe5f0bd : 0xffffff)
     .setDepth(y);
   motion.addSway(canopy, {
     phase: motionPhase(x, y),
@@ -752,6 +867,23 @@ function addTree(
       });
     });
   }
+}
+
+function addPackTree(
+  scene: Phaser.Scene,
+  blockers: Phaser.Physics.Arcade.StaticGroup,
+  x: number,
+  y: number,
+  frame: number,
+): void {
+  if (!scene.textures.exists("pack-tree-model-01")) {
+    return;
+  }
+  scene.add
+    .image(x, y, "pack-tree-model-01", frame)
+    .setOrigin(0.5, 0.92)
+    .setDepth(y);
+  addObstacle(scene, blockers, x, y - 9, 20, 18);
 }
 
 function addBush(
@@ -810,20 +942,16 @@ function addGroundProps(
     [480, 150, "pine"],
     [570, 210, "oak"],
     [690, 120, "oak"],
-    [820, 180, "pine"],
-    [940, 220, "blossom"],
-    [1120, 180, "oak"],
+    [700, 245, "pine"],
+    [740, 330, "blossom"],
+    [720, 480, "oak"],
     [1300, 140, "pine"],
-    [1480, 240, "oak"],
-    [110, 340, "oak"],
-    [160, 465, "pine"],
+    [70, 310, "oak"],
+    [85, 480, "pine"],
     [650, 310, "blossom"],
     [740, 410, "oak"],
     // North of Town Square & Hotel
-    [940, 460, "oak"],
-    [1180, 440, "pine"],
-    [1460, 460, "blossom"],
-    [1560, 580, "oak"],
+    // Kept clear for The Copper Ladle patio and customer approach.
     // West Outskirts & South Meadow & Southern Crystal Ridge
     [140, 720, "pine"],
     [130, 960, "pine"],
@@ -853,6 +981,12 @@ function addGroundProps(
     [2720, 680, "pine"],
     [2320, 220, "ancient"],
     [2640, 210, "oak"],
+    // East Woods: a loose canopy frames the old trail and leaves the route open.
+    [1940, 500, "oak"],
+    [2020, 360, "pine"],
+    [2110, 300, "ancient"],
+    [2230, 350, "oak"],
+    [2290, 430, "pine"],
   ] as const;
 
   trees.forEach(([x, y, kind]) => {
@@ -863,7 +997,7 @@ function addGroundProps(
     [155, 220],
     [260, 160],
     [590, 170],
-    [790, 370],
+    [620, 440],
     [230, 560],
     [110, 610],
     [195, 840],
@@ -872,6 +1006,8 @@ function addGroundProps(
     [2040, 980],
     [2280, 1140],
     [2580, 880],
+    // Compact understory groups frame the old grove trail and riverside bends.
+    [300, 610], [385, 635], [1780, 1060], [1860, 1120], [2480, 500],
   ] as const;
 
   bushes.forEach(([x, y]) => {
@@ -891,6 +1027,13 @@ function addGroundProps(
     [2220, 1040, "pack-mushroom-cluster"],
     [360, 880, "pack-mushroom-cluster"],
     [2310, 790, "pack-purple-flower"],
+    [700, 680, "mossvale-flowers"], [990, 540, "mossvale-fern"],
+    [1750, 980, "mossvale-flowers"], [1900, 1210, "mossvale-fern"],
+    [2460, 760, "mossvale-flowers"], [1520, 520, "pack-fern-herb"],
+    // A planted border connects the inn garden edge to the cook-off patio.
+    [1240, 310, "pack-gold-flower"], [1248, 465, "pack-red-flower"],
+    [1782, 290, "pack-blue-flower"], [1778, 470, "pack-fern-herb"],
+    [1030, 520, "pack-red-flower"], [1120, 500, "pack-gold-flower"],
   ] as const;
 
   groundPlants.forEach(([x, y, texture]) => {
@@ -907,7 +1050,7 @@ function addGroundProps(
   });
 
   const rocks = [
-    [180, 365],
+    [80, 375],
     [295, 290],
     [545, 495],
     [760, 260],
@@ -1036,6 +1179,21 @@ function addGatherableResources(
       textureKey: "pack-fern-herb",
     },
     {
+      id: "east-trail-mint",
+      itemId: "meadow_herb",
+      quantity: 2,
+      position: { x: 1990, y: 610 },
+      textureKey: "pack-fern-herb",
+    },
+    {
+      id: "east-woods-glowmoss",
+      itemId: "glowmoss",
+      quantity: 2,
+      position: { x: 2075, y: 470 },
+      textureKey: "pack-mushroom-cluster",
+      tint: 0xb9d687,
+    },
+    {
       id: "ruins-moss",
       itemId: "glowmoss",
       quantity: 3,
@@ -1100,6 +1258,13 @@ function addGatherableResources(
       quantity: 2,
       position: { x: 2360, y: 1260 },
       textureKey: "pack-purple-flower",
+    },
+    {
+      id: "east-ridge-bluebells",
+      itemId: "wildflower",
+      quantity: 2,
+      position: { x: 2240, y: 560 },
+      textureKey: "pack-blue-flower",
     },
 
     // Stones & Minerals
@@ -1202,6 +1367,10 @@ function addGatherableResources(
       .setDepth(resource.position.y)
       .setScale(scale);
 
+    if (resource.itemId === "glowmoss") {
+      visual.setRotation(Math.PI / 2);
+    }
+
     if (resource.tint !== undefined) {
       visual.setTint(resource.tint);
     }
@@ -1244,36 +1413,90 @@ function addCottageAndGarden(
   readonly gardenVisual: Phaser.GameObjects.Image;
 } {
   const cottageX = 360;
-  const cottageY = 380;
-  const cottageBody = scene.add.image(
-    cottageX,
-    cottageY,
-    "mossvale-cottage-body",
-  );
-  cottageBody.setOrigin(0.5, 1);
-  cottageBody.setDepth(cottageY);
-
-  const cottageRoof = scene.add.image(
-    cottageX,
-    cottageY,
-    "mossvale-cottage-roof",
-  );
-  cottageRoof.setOrigin(0.5, 1);
-  cottageRoof.setDepth(cottageY + 1);
-
-  addObstacle(scene, blockers, cottageX, 334, 132, 72);
-  addObstacle(scene, blockers, cottageX, 370, 42, 6);
+  const cottageY = 200;
+  const structures = scene.textures.exists("pack-village-structures")
+    ? scene.textures.get("pack-village-structures").getSourceImage()
+    : null;
+  if (structures instanceof HTMLImageElement || structures instanceof HTMLCanvasElement) {
+    if (!scene.textures.exists("mossvale-player-cottage")) {
+      const texture = scene.textures.createCanvas("mossvale-player-cottage", 204, 235);
+      if (texture !== null) {
+        texture.getContext().imageSmoothingEnabled = false;
+        texture.getContext().drawImage(structures, 26, 15, 204, 235, 0, 0, 204, 235);
+        texture.refresh();
+      }
+    }
+  }
+  if (scene.textures.exists("mossvale-player-cottage")) {
+    scene.add.image(250, cottageY, "mossvale-player-cottage")
+      .setOrigin(0, 0).setDepth(cottageY + 235);
+    // Block the rear and side walls, then leave only the narrow front doorway open.
+    addObstacle(scene, blockers, 352, 350, 188, 14);
+    addObstacle(scene, blockers, 258, 386, 12, 58);
+    addObstacle(scene, blockers, 446, 386, 12, 58);
+    addObstacle(scene, blockers, 331, 425, 146, 10);
+    addObstacle(scene, blockers, 447, 425, 14, 10);
+  } else {
+    scene.add.image(cottageX, 380, "mossvale-cottage-body").setOrigin(0.5, 1).setDepth(380);
+    scene.add.image(cottageX, 380, "mossvale-cottage-roof").setOrigin(0.5, 1).setDepth(381);
+    addObstacle(scene, blockers, cottageX, 334, 132, 72);
+  }
 
   const garden = scene.add.image(502, 410, "mossvale-garden");
   garden.setOrigin(0.5, 1);
   garden.setDepth(410);
   addObstacle(scene, blockers, 502, 380, 136, 48);
+  // A small planted border makes the cottage entrance read as tended space.
+  for (const [x, y, key] of [
+    [425, 398, "mossvale-flowers"], [575, 398, "mossvale-fern"],
+    [444, 444, "pack-gold-flower"], [554, 444, "pack-blue-flower"],
+  ] as const) {
+    const plant = scene.add.image(x, y, scene.textures.exists(key) ? key : "mossvale-flowers")
+      .setOrigin(0.5, 0.9).setDepth(y);
+    if (key.startsWith("pack-")) plant.setScale(1.2);
+  }
 
   const signVisual = scene.add.image(260, 560, "mossvale-sign");
   signVisual.setOrigin(0.5, 0.9);
   signVisual.setDepth(560);
 
   return { signVisual, gardenVisual: garden };
+}
+
+function addMerebridgeEntrance(scene: Phaser.Scene, blockers: Phaser.Physics.Arcade.StaticGroup): void {
+  if (!scene.textures.exists("pack-merebridge-gate")) {
+    throw new Error("Merebridge's Pixel Crawler gateway art is unavailable.");
+  }
+
+  scene.add.image(150, 438, "pack-merebridge-gate")
+      .setOrigin(0.5, 1)
+      .setScale(1.65)
+      .setDepth(438);
+    // Leave the archway itself clear so the player can stand in its threshold.
+    addObstacle(scene, blockers, 132, 416, 8, 36);
+    addObstacle(scene, blockers, 168, 416, 8, 36);
+
+    const wardlight = scene.add.sprite(150, 360, "merebridge-spells-blue")
+      .setScale(0.62)
+      .setAlpha(0.62)
+      .setDepth(440);
+    if (scene.anims.exists("merebridge-aether-pulse")) {
+      wardlight.play("merebridge-aether-pulse");
+    }
+
+  const sign = scene.add.image(224, 449, "mossvale-sign")
+    .setOrigin(0.5, 0.9)
+    .setDepth(449);
+  scene.add.text(sign.x, 405, "MEREBRIDGE\nWARD", {
+    color: "#f0d8a4",
+    fontFamily: "Georgia, serif",
+    fontSize: "8px",
+    fontStyle: "bold",
+    align: "center",
+    lineSpacing: -2,
+    stroke: "#172720",
+    strokeThickness: 3,
+  }).setOrigin(0.5, 1).setDepth(450);
 }
 
 function addBridge(scene: Phaser.Scene): Phaser.GameObjects.Image {
@@ -1289,7 +1512,39 @@ function addBridge(scene: Phaser.Scene): Phaser.GameObjects.Image {
 function addTownDistricts(
   scene: Phaser.Scene,
   blockers: Phaser.Physics.Arcade.StaticGroup,
-): { readonly townBoard: Point; readonly barbecueGrill: Point } {
+  motion: EnvironmentMotion,
+): { readonly townBoard: Point; readonly barbecueGrill: Point; readonly crookedLanternDoor: Point } {
+  // This crop is the complete, artist-authored Crooked Lantern Inn from the
+  // Pixel Crawler village composition, kept at native pixel scale.
+  if (!scene.textures.exists("mossvale-crooked-lantern-inn") && scene.textures.exists("pack-village-structures")) {
+    const source = scene.textures.get("pack-village-structures").getSourceImage();
+    if (source instanceof HTMLImageElement || source instanceof HTMLCanvasElement) {
+      const texture = scene.textures.createCanvas("mossvale-crooked-lantern-inn", 310, 250);
+      if (texture !== null) {
+        texture.getContext().imageSmoothingEnabled = false;
+        texture.getContext().drawImage(source, 330, 0, 310, 250, 0, 0, 310, 250);
+        texture.refresh();
+      }
+    }
+  }
+  const innX = 820;
+  const innY = 145;
+  const crookedLanternDoor = { x: innX + 170, y: innY + 255 };
+  if (scene.textures.exists("mossvale-crooked-lantern-inn")) {
+    const inn = scene.add.image(innX, innY, "mossvale-crooked-lantern-inn")
+      .setOrigin(0, 0).setDepth(innY + 250);
+    inn.setName("mossvale-crooked-lantern-inn");
+    // Match the building footprint while keeping its south-facing doorway clear.
+    addObstacle(scene, blockers, innX + 12, innY + 180, 14, 134);
+    addObstacle(scene, blockers, innX + 298, innY + 180, 14, 134);
+    addObstacle(scene, blockers, innX + 155, innY + 115, 280, 14);
+    addObstacle(scene, blockers, innX + 82, innY + 245, 148, 12);
+    addObstacle(scene, blockers, innX + 258, innY + 245, 112, 12);
+    scene.add.text(innX + 155, innY - 18, "THE CROOKED LANTERN INN", {
+      color: "#f0d8a4", fontFamily: "Georgia, serif", fontSize: "11px", fontStyle: "bold",
+      stroke: "#172720", strokeThickness: 4, letterSpacing: 1,
+    }).setOrigin(0.5, 1).setDepth(651);
+  }
   // 1. The Crooked Lantern Tavern (north-west edge of Town Square)
   const tavernTex = scene.textures.exists("pack-tavern")
     ? "pack-tavern"
@@ -1312,35 +1567,73 @@ function addTownDistricts(
     .setOrigin(0.5)
     .setDepth(792);
 
-  // Dedicated Barbecue Gathering Area on the Tavern's stone-paved west patio
-  const barbecueGrill = { x: 878, y: 766 };
+  // Woodland hearth north-west of the plaza. The tree ring frames the clearing
+  // but leaves its southern stone approach open for players and townspeople.
+  addTree(scene, blockers, motion, 744, 606, "oak");
+  addTree(scene, blockers, motion, 948, 606, "oak");
+
+  // Two separate fires make this a social cooking spot: the grill stays the
+  // recipe station while the small bonfire anchors the seating area.
+  const barbecueGrill = { x: 836, y: 628 };
   if (scene.textures.exists("pack-grill")) {
     const grill = scene.add
       .sprite(barbecueGrill.x, barbecueGrill.y, "pack-grill", 0)
       .setOrigin(0.5, 0.85)
+      .setScale(1.12)
       .setDepth(barbecueGrill.y);
     if (scene.anims.exists("pack-grill-burn")) {
       grill.play("pack-grill-burn");
     }
-    addObstacle(scene, blockers, barbecueGrill.x, barbecueGrill.y - 8, 42, 22);
+    addObstacle(scene, blockers, barbecueGrill.x, barbecueGrill.y - 8, 48, 25);
   }
-  if (scene.textures.exists("pack-workbench-station")) {
-    scene.add
-      .image(834, 766, "pack-workbench-station")
+  if (scene.textures.exists("pack-bonfire")) {
+    const bonfire = scene.add
+      .sprite(878, 662, "pack-bonfire", 0)
       .setOrigin(0.5, 0.85)
-      .setScale(0.75)
-      .setDepth(766);
-    addObstacle(scene, blockers, 834, 758, 36, 18);
+      .setDepth(662);
+    if (scene.anims.exists("pack-bonfire-burn")) {
+      bonfire.play("pack-bonfire-burn");
+    }
+    addObstacle(scene, blockers, 878, 654, 34, 14);
   }
-  if (scene.textures.exists("pack-meat-cuts")) {
+  if (scene.textures.exists("pack-cooker-tripod")) {
     scene.add
-      .image(834, 750, "pack-meat-cuts")
-      .setOrigin(0.5, 0.85)
-      .setScale(0.65)
-      .setDepth(768);
+      .image(878, 662, "pack-cooker-tripod")
+      .setOrigin(0.5, 1)
+      .setScale(0.8)
+      .setDepth(663);
+  }
+  if (scene.textures.exists("pack-pan-cooking")) {
+    const pan = scene.add
+      .sprite(878, 636, "pack-pan-cooking", 0)
+      .setOrigin(0.5)
+      .setScale(0.8)
+      .setDepth(665);
+    if (scene.anims.exists("pack-pan-sizzle")) {
+      pan.play("pack-pan-sizzle");
+    }
+  }
+  if (scene.textures.exists("pack-smoke")) {
+    const smoke = scene.add
+      .sprite(878, 636, "pack-smoke", 0)
+      .setOrigin(0.5, 1)
+      .setAlpha(0.48)
+      .setDepth(661);
+    if (scene.anims.exists("pack-smoke-rise")) {
+      smoke.play("pack-smoke-rise");
+    }
+  }
+  if (scene.textures.exists("pack-wooden-bench")) {
+    for (const [x, y] of [[790, 684], [916, 684]] as const) {
+      scene.add
+        .image(x, y, "pack-wooden-bench")
+        .setOrigin(0.5, 0.85)
+        .setDepth(y);
+      addObstacle(scene, blockers, x, y - 5, 38, 10);
+    }
   }
   scene.add
-    .text(856, 728, "TAVERN BARBECUE", {
+    .text(barbecueGrill.x, 554, "TAVERN HEARTH", {
       color: "#f2c98a",
       fontFamily: "Georgia, serif",
       fontSize: "7px",
@@ -1485,13 +1778,13 @@ function addTownDistricts(
     });
   }
 
-  return { townBoard: townBoardPos, barbecueGrill };
+  return { townBoard: townBoardPos, barbecueGrill, crookedLanternDoor };
 }
 
 function addWorkshopPavilion(
   scene: Phaser.Scene,
   blockers: Phaser.Physics.Arcade.StaticGroup,
-): Point {
+): { readonly workbench: Point; readonly weaponRack: Point } {
   const cx = 640;
   const cy = 1280;
 
@@ -1521,6 +1814,36 @@ function addWorkshopPavilion(
   addObstacle(scene, blockers, workbench.x, workbench.y - 10, 54, 24);
   addObstacle(scene, blockers, anvil.x, anvil.y - 10, 56, 26);
 
+  // A separate rack keeps Bram's shop physically distinct from the craft bench.
+  const rackX = cx + 92;
+  const rackY = cy - 16;
+  scene.add.image(rackX, rackY, "mossvale-weapon-rack")
+    .setOrigin(0.5, 0.85)
+    .setDepth(rackY);
+  for (const [offset, weapon] of [
+    [-12, "weapon-creekstone_spear"],
+    [0, "weapon-bonebound_blade"],
+    [12, "weapon-quartz_edge"],
+  ] as const) {
+    if (scene.textures.exists(weapon)) {
+      scene.add.image(rackX + offset, rackY - 15, weapon)
+        .setOrigin(0.5, 0.9)
+        .setScale(0.55)
+        .setDepth(rackY - 2);
+    }
+  }
+  addObstacle(scene, blockers, rackX, rackY - 8, 48, 22);
+
+  // Stacked shipping pieces and a tool rest sit at the rear edge, leaving the
+  // approach to Bram and the two stations open.
+  for (const [x, y, key] of [
+    [cx - 100, cy + 25, "mossvale-workshop-crate"],
+    [cx + 116, cy + 25, "mossvale-workshop-barrel"],
+  ] as const) {
+    const prop = scene.add.image(x, y, key).setOrigin(0.5, 0.9).setDepth(y);
+    addObstacle(scene, blockers, x, y - 5, prop.width * 0.72, prop.height * 0.45);
+  }
+
   if (scene.textures.exists("pack-bonfire")) {
     const bonfire = scene.add
       .sprite(cx + 58, cy + 8, "pack-bonfire", 0)
@@ -1545,7 +1868,108 @@ function addWorkshopPavilion(
     .setOrigin(0.5)
     .setDepth(cy + 20);
 
-  return { x: cx - 12, y: cy + 8 };
+  return {
+    workbench: { x: cx - 32, y: cy - 64 },
+    weaponRack: { x: rackX, y: cy - 64 },
+  };
+}
+
+function addCopperLadleVenue(scene: Phaser.Scene, blockers: Phaser.Physics.Arcade.StaticGroup): void {
+  // Shift the cook-off west to give its deck a clean, continuous river-side margin.
+  const x = 1480, y = 360;
+
+  const pad = scene.add.graphics().setDepth(-870);
+  pad.fillStyle(0x47372b, 0.24).fillEllipse(x, y + 35, 640, 365);
+  pad.fillStyle(0x806547, 0.98).fillRoundedRect(x - 292, y - 124, 584, 300, 28);
+  pad.lineStyle(5, 0xc18a50, 0.98).strokeRoundedRect(x - 292, y - 124, 584, 300, 28);
+  pad.fillStyle(0xb49a70, 0.98).fillRoundedRect(x - 278, y - 110, 556, 272, 22);
+  for (let row = 0; row < 9; row++) {
+    const plankY = y - 96 + row * 30;
+    pad.lineStyle(2, row % 2 ? 0x8c7554 : 0xc8af83, 0.72)
+      .lineBetween(x - 267, plankY, x + 267, plankY);
+    pad.fillStyle(0x76593d, 0.28).fillRect(x - 258, plankY + 7, 4, 2);
+    pad.fillStyle(0x76593d, 0.28).fillRect(x + 252, plankY + 18, 4, 2);
+  }
+  scene.add.text(x, y - 166, "THE COPPER LADLE", {
+    fontFamily: "Georgia, serif", fontSize: "22px", fontStyle: "bold", color: "#f0d8a4",
+    stroke: "#172720", strokeThickness: 4, letterSpacing: 1,
+  }).setOrigin(0.5).setDepth(y - 166);
+  scene.add.text(x, y - 143, "MOSSVALE'S FRIENDLY COOK-OFF", {
+    fontFamily: "Georgia, serif", fontSize: "11px", color: "#f4e8c8", letterSpacing: 1,
+    stroke: "#172720", strokeThickness: 3,
+  }).setOrigin(0.5).setDepth(y - 143);
+
+  // Four separate prep bays use the pack's counter, cookware and produce atlases.
+  const stations = [
+    { sx: -120, sy: -40, number: 1 }, { sx: 120, sy: -40, number: 2 },
+    { sx: -120, sy: 85, number: 3 }, { sx: 120, sy: 85, number: 4 },
+  ] as const;
+  for (const station of stations) {
+    const stationX = x + station.sx;
+    const stationY = y + station.sy;
+    if (scene.textures.exists("pack-ladle-prep-counter")) {
+      scene.add.image(stationX, stationY, "pack-ladle-prep-counter")
+        .setScale(2.55).setDepth(stationY + 1);
+    } else {
+      scene.add.rectangle(stationX, stationY, 104, 66, 0x69432d)
+        .setStrokeStyle(4, 0xd09a58).setDepth(stationY + 1);
+    }
+    if (scene.textures.exists("pack-grill") && (station.number === 1 || station.number === 4)) {
+      const grill = scene.add.sprite(stationX, stationY - 12, "pack-grill", 0)
+        .setOrigin(0.5, 0.65).setScale(0.82).setDepth(stationY + 3);
+      if (scene.anims.exists("pack-grill-burn")) grill.play("pack-grill-burn");
+    }
+    if (scene.textures.exists("pack-pan-cooking") && (station.number === 2 || station.number === 3)) {
+      const pan = scene.add.sprite(stationX, stationY - 13, "pack-pan-cooking", 0)
+        .setScale(1.15).setDepth(stationY + 4);
+      if (scene.anims.exists("pack-pan-sizzle")) pan.play("pack-pan-sizzle");
+    }
+    if (scene.textures.exists("pack-ladle-produce")) {
+      scene.add.image(stationX - 34, stationY - 15, "pack-ladle-produce")
+        .setScale(0.78).setDepth(stationY + 5);
+    }
+    if (scene.textures.exists("pack-ladle-pot") && (station.number === 3 || station.number === 4)) {
+      scene.add.image(stationX + 31, stationY + 7, "pack-ladle-pot")
+        .setScale(1.2).setDepth(stationY + 6);
+    }
+    if (scene.textures.exists("pack-smoke")) {
+      const smoke = scene.add.sprite(stationX + 5, stationY - 31, "pack-smoke", 0)
+        .setOrigin(0.5, 1).setScale(0.5).setAlpha(0.55).setDepth(stationY + 7);
+      if (scene.anims.exists("pack-smoke-rise")) smoke.play("pack-smoke-rise");
+    }
+    scene.add.text(stationX, stationY + 34, `PREP ${station.number}`, {
+      fontSize: "11px", fontFamily: "Georgia, serif", fontStyle: "bold", color: "#fff0c8",
+      stroke: "#30241d", strokeThickness: 3,
+    }).setOrigin(0.5).setDepth(stationY + 36);
+    addObstacle(scene, blockers, stationX, stationY + 5, 68, 28);
+  }
+
+  // Dining furniture makes this a gathering place as well as a cook line.
+  for (const [tableX, tableY] of [[x - 230, y + 15], [x + 230, y + 15]] as const) {
+    if (scene.textures.exists("pack-ladle-furniture-set")) {
+      scene.add.image(tableX, tableY, "pack-ladle-furniture-set")
+        .setScale(0.95).setDepth(tableY + 14);
+    }
+    addObstacle(scene, blockers, tableX, tableY + 4, 36, 24);
+  }
+
+  // A shared scoreboard, linen, herbs and welcoming lanterns finish the stall.
+  scene.add.rectangle(x, y - 105, 188, 30, 0x2e4235).setStrokeStyle(3, 0xd1ae69).setDepth(y - 107);
+  scene.add.text(x, y - 105, "TODAY'S LADLE BOARD", {
+    fontSize: "10px", fontFamily: "Georgia, serif", fontStyle: "bold", color: "#f0d8a4",
+  }).setOrigin(0.5).setDepth(y - 106);
+  for (const [lx, ly] of [[x - 260, y - 35], [x + 260, y - 35]] as const) {
+    if (scene.textures.exists("pack-fern-herb")) {
+      scene.add.image(lx, ly, "pack-fern-herb").setOrigin(0.5, 1).setScale(0.72).setDepth(ly);
+    }
+    scene.add.circle(lx, ly + 13, 5, 0xf0c675).setStrokeStyle(2, 0x71442e).setDepth(ly + 14);
+  }
+  // The visible raised deck has solid rear and side edges and a broad south entrance.
+  addObstacle(scene, blockers, x, y - 124, 584, 8);
+  addObstacle(scene, blockers, x - 292, y + 26, 8, 300);
+  addObstacle(scene, blockers, x + 292, y + 26, 8, 300);
+  addObstacle(scene, blockers, x - 225, y + 176, 142, 8);
+  addObstacle(scene, blockers, x + 225, y + 176, 142, 8);
 }
 
 function addSunkenRuins(
@@ -1707,8 +2131,13 @@ export function createMossvaleWorld(scene: Phaser.Scene): WorldProps {
   const curiosityStone = addGroundProps(scene, blockers, motion);
   const returningRoad = addReturningRoad(scene);
   const cottageProps = addCottageAndGarden(scene, blockers);
-  const townDistricts = addTownDistricts(scene, blockers);
-  const workshopStation = addWorkshopPavilion(scene, blockers);
+  // The Mossvale entrance is intentionally closed; Merebridge remains loaded
+  // and its internal return route is preserved for players already there.
+  addTree(scene, blockers, motion, 130, 430, "oak");
+  addBush(scene, blockers, motion, 182, 448);
+  const townDistricts = addTownDistricts(scene, blockers, motion);
+  addCopperLadleVenue(scene, blockers);
+  const workshopStations = addWorkshopPavilion(scene, blockers);
   const ancientWaystone = addSunkenRuins(scene, blockers);
   const supplyCaches = addSupplyCaches(scene, blockers);
   const gatherableResources = addGatherableResources(scene);
@@ -1751,15 +2180,18 @@ export function createMossvaleWorld(scene: Phaser.Scene): WorldProps {
     ...returningRoad,
     gatherableResources,
     supplyCaches,
-    houseDoor: { x: 360, y: 416 },
+    houseDoor: { x: 428, y: 420 },
+    crookedLanternDoor: townDistricts.crookedLanternDoor,
     sign: { x: 260, y: 560 },
     townBoard: townDistricts.townBoard,
     barbecueGrill: townDistricts.barbecueGrill,
     bridgeKeeperPos: { x: riverCenterAt(BRIDGE_Y) - 145, y: BRIDGE_Y - 32 },
-    workshopStation,
+    workshopStation: workshopStations.workbench,
+    weaponRackStation: workshopStations.weaponRack,
     ancientWaystone,
     campFirePos: { x: 2140, y: 865 },
     eastPassExit: { x: 2810, y: 520 },
+    westPassExit: { x: 150, y: 420 },
     enemySpawns: ENEMY_SPAWNS,
     nightGlows,
     width: WORLD_WIDTH,

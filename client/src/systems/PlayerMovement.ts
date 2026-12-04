@@ -1,6 +1,7 @@
 import Phaser from "phaser";
 
 import { TemporaryExplorer, type Facing } from "../entities/TemporaryExplorer";
+import type { PlayerInputMessage } from "../../../shared/src/multiplayer.js";
 
 const WALK_SPEED = 118;
 const SPRINT_SPEED = 188;
@@ -24,6 +25,24 @@ export class PlayerMovement {
 
   get isSprinting(): boolean {
     return this.sprinting;
+  }
+
+  getNetworkInput(): PlayerInputMessage {
+    if (!this.enabled) {
+      return { x: 0, y: 0, sprint: false, facing: this.facing };
+    }
+    const horizontal = Number(this.cursorKeys.right.isDown || this.right.isDown) -
+      Number(this.cursorKeys.left.isDown || this.left.isDown);
+    const vertical = Number(this.cursorKeys.down.isDown || this.down.isDown) -
+      Number(this.cursorKeys.up.isDown || this.up.isDown);
+    const magnitude = Math.hypot(horizontal, vertical);
+    const sprint = magnitude > 0 && this.sprint.isDown;
+    return {
+      x: magnitude === 0 ? 0 : horizontal / magnitude,
+      y: magnitude === 0 ? 0 : vertical / magnitude,
+      sprint,
+      facing: this.facing,
+    };
   }
 
   constructor(
@@ -77,7 +96,7 @@ export class PlayerMovement {
     this.moving = isMoving;
     this.sprinting = isSprinting;
     const diagonalScale = horizontal !== 0 && vertical !== 0 ? Math.SQRT1_2 : 1;
-    const speed = isSprinting ? SPRINT_SPEED : WALK_SPEED;
+    const speed = (isSprinting ? SPRINT_SPEED : WALK_SPEED) * this.player.currentActionMovementScale;
 
     this.player.setVelocity(
       horizontal * speed * diagonalScale,

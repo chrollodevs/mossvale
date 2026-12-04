@@ -1,12 +1,21 @@
 import { loadAudioSettings, saveAudioSettings } from "./AudioSettings";
 
-export type MusicZone = "village" | "exploration" | "mystery" | "combat" | "boss";
+export type MusicZone =
+  | "village"
+  | "exploration"
+  | "mystery"
+  | "whispering-hollow"
+  | "combat"
+  | "boss"
+  | "lowharbor"
+  | "hollow-combat";
 
 export interface MusicTrack {
   readonly id?: string;
   readonly title: string;
   readonly src: string;
   readonly zones?: readonly MusicZone[];
+  readonly loop?: boolean;
 }
 
 export type SoundtrackStatus = "locked" | "loading" | "playing" | "off" | "error";
@@ -65,6 +74,27 @@ export function createMossvaleTracks(baseUrl: string): readonly MusicTrack[] {
       src: `${baseUrl}audio/music/wilderness-encounter.mp3`,
       zones: ["combat", "boss"],
     },
+    {
+      id: "the-forgotten-sanctuary",
+      title: "The Forgotten Sanctuary",
+      src: `${baseUrl}audio/music/the-forgotten-sanctuary.mp3`,
+      zones: ["whispering-hollow"],
+      loop: true,
+    },
+    {
+      id: "the-world-beneath",
+      title: "The World Beneath",
+      src: `${baseUrl}audio/music/the-world-beneath.mp3`,
+      zones: ["hollow-combat"],
+      loop: true,
+    },
+    {
+      id: "lowharbor-coast-theme",
+      title: "The Path to the Sunken Ruin",
+      src: `${baseUrl}audio/music/lowharbor-theme.mp3`,
+      zones: ["lowharbor"],
+      loop: true,
+    },
   ];
 }
 
@@ -89,7 +119,7 @@ export class SoundtrackController {
   private readonly fadeTimers = new Map<number, number>();
   private currentIndex = 0;
   private regionalZone: MusicZone = "village";
-  private encounterZone: "combat" | "boss" | null = null;
+  private encounterZone: "combat" | "boss" | "hollow-combat" | null = null;
   private preCombatTrackIndex: number | null = null;
   private enabled: boolean;
   private unlocked = false;
@@ -112,6 +142,7 @@ export class SoundtrackController {
     this.audio = tracks.map((track, index) => {
       const audio = new Audio(track.src);
       audio.preload = "none";
+      audio.loop = track.loop ?? false;
       audio.volume = this.volume;
       audio.setAttribute("playsinline", "");
 
@@ -192,7 +223,7 @@ export class SoundtrackController {
     }
   }
 
-  setCombatEncounter(active: boolean, zone: "combat" | "boss" = "combat"): void {
+  setCombatEncounter(active: boolean, zone: "combat" | "boss" | "hollow-combat" = "combat"): void {
     if (this.disposed) {
       return;
     }

@@ -61,6 +61,30 @@ export function getTaviDialogue(story: StoryChapter): NpcDialogueEntry {
 }
 
 export function getNouraDialogue(story: StoryChapter): NpcDialogueEntry {
+  if (story.hasEvent("resolved-bram-forge")) {
+    const speaker = "Noura · Cartographer";
+    if (story.hasEvent("reported-counterweight-accord")) {
+      return {
+        speaker,
+        lines: [
+          "The full measure is in the book now. The valley's mile is holding, and the chain has stopped pulling against itself.",
+          "That is the last mark Ivo left in the valley. I won't make it answer for roads beyond its measure. Lowharbor has its own chart, and its own story to tell.",
+        ],
+      };
+    }
+    return {
+      speaker,
+      lines: story.hasEvent("tuned-east-anchor")
+        ? [
+            "The new measure holds. That clean note is the same interval Ivo marked in the margins, just written from the other side of the ridge.",
+            "You and Bram have given the valley a little room to breathe. I'll keep the chain book open; Ivo's last line still runs past the map.",
+          ]
+        : [
+            "Bram and Tavi put the ledger right. Now the south chain is trembling again, but the pull comes from the Cairn this time.",
+            "Ivo wrote a second measure on the ridge. Follow it, then take a River Quartz piece to the Cairn. Let's hear whether both anchors agree.",
+          ],
+    };
+  }
   const speaker = "Noura · Cartographer";
 
   if (story.hasEvent("read-cairn-inscription")) {
@@ -105,12 +129,41 @@ export function getNouraDialogue(story: StoryChapter): NpcDialogueEntry {
 export function getPellaDialogue(story: StoryChapter): NpcDialogueEntry {
   const speaker = "Pella · Sign Painter";
 
+  if (story.hasEvent("rang-dawn-chime")) {
+    return {
+      speaker,
+      lines: [
+        "Mara sent me the new bell schedule. I drew a coast road on the town board, with space left blank where the sea hasn't been charted yet.",
+        "A sign should tell the truth about what it knows—and leave room for the traveler to find out the rest.",
+      ],
+    };
+  }
+
+  if (story.hasEvent("found-pella-private-tally") && !story.hasEvent("returned-pella-private-tally")) {
+    return {
+      speaker,
+      lines: [
+        "You found the back tally. Those aren't wrong turns. They're people who stopped long enough to tell me they thought they were the only ones lost.",
+        "I wrote their names down so I could paint the sign kinder next spring. Bring me that little list, would you? I don't want it weathering away out there.",
+      ],
+    };
+  }
+  if (story.hasEvent("returned-pella-private-tally")) {
+    return {
+      speaker,
+      lines: [
+        "I've put the tally in my dry box. Look at that—every name still legible. I used to count my arrows. Turns out the people matter more.",
+        "The sign at the fork will keep both directions now. No more pretending a confusing road is somebody else's fault.",
+      ],
+    };
+  }
+
   if (story.hasEvent("read-cairn-inscription")) {
     return {
       speaker,
       lines: [
         "So Noura's dividers finally agree with my paintbrush. And Ivo wasn't wrong either—he was the only surveyor in ten years who didn't blame my lettering.",
-        "Still: 'leave the stone whole.' Simple rule. Took half a town to forget it.",
+        "Turn that fork sign around sometime. I keep a private tally on the back. Don't smudge it; the rain can do that without help.",
       ],
     };
   }
@@ -134,6 +187,61 @@ export function getPellaDialogue(story: StoryChapter): NpcDialogueEntry {
   };
 }
 
+export function getSableDialogue(story: StoryChapter): NpcDialogueEntry {
+  const speaker = "Sable · Innkeeper";
+  if (story.hasEvent("rang-dawn-chime")) {
+    return {
+      speaker,
+      lines: [
+        "Lowharbor's new bell carries all the way over the creek on clear mornings. I asked Mara to write the signal in my mother's ferry book.",
+        "A warning is easier to bear when it means someone is listening. I'll keep a place for Lowharbor travelers at the Lantern.",
+      ],
+    };
+  }
+  if (story.hasEvent("sable-read-bellbook") && !story.hasEvent("sable-returned-bellbook")) {
+    return {
+      speaker,
+      lines: [
+        "A ticket from before the ward bridge, with my name on it? I was a baby when Mother brought me here. She always said the north ferry was gone before I could remember it.",
+        "I kept that book because she told me to leave one seat for the person who hadn't made it home yet. I thought it was just how innkeepers talk. Now I know where she learned it.",
+        "I won't pretend I know what waits beyond the old north bank. But if that crossing was real, it deserves a proper record. Bring me the book's discovery and I'll write it down.",
+      ],
+    };
+  }
+  if (story.hasEvent("sable-returned-bellbook")) {
+    return {
+      speaker,
+      lines: story.hasEvent("read-ossuary-register")
+        ? [
+            "The Ossuary register remembers the winter flood. Mother crossed after it, carrying me and a book of names she could not leave behind.",
+            "I used to think the blank line was for a passenger. It was for the people she promised to remember. I think I'll ask Orin to copy the names into his guest book.",
+            "Take this roast. No fare for bringing a page home.",
+          ]
+        : [
+            "I filed the page beside Mother's old crossings. It feels less like a ghost story now and more like a direction I never knew I had.",
+            "If the Hollow gives you anything worth writing down, bring it here. I have a blank line waiting.",
+          ],
+    };
+  }
+  if (story.hasEvent("sable-started-bellbook")) {
+    return {
+      speaker,
+      lines: [
+        "Middle guest room, bottom drawer. Mind the hinge; it complains louder than I do, and that's saying something.",
+        "The book's tied with blue thread. I haven't opened it since Mother left the inn. I can wait until you have a quiet minute.",
+      ],
+    };
+  }
+  return {
+    speaker,
+    lines: [
+      "I'm Sable. I keep the rooms, the stew, and the things people swear they didn't leave behind. The last one is mostly spoons.",
+      "There's an old ferry book in the middle guest room. My mother brought it when she came over the river. I never learned why she kept one page folded shut.",
+      "If you're curious, have a look. Just don't tell the book I sent you; it has a terrible attitude about being opened.",
+    ],
+  };
+}
+
 export function getAmbientNpcDialogue(
   npcId: string,
   story: StoryChapter,
@@ -141,9 +249,16 @@ export function getAmbientNpcDialogue(
   const hasFolio = story.hasEvent("inspected-inn-folio");
   const hasSeam = story.hasEvent("inspected-southern-seam");
   const hasCairn = story.hasEvent("read-cairn-inscription");
+  const hasOssuaryRegister = story.hasEvent("read-ossuary-register");
 
   switch (npcId) {
     case "bram":
+      if (hasOssuaryRegister) {
+        return [
+          "A memorial for people with no family left to name them. I thought every old vault was built to hold a weapon or a warning.",
+          "I'll bring a small lamp to the ossuary next trip. No hammering, no mining. Some places only need somebody to remember they were gentle once.",
+        ];
+      }
       if (hasCairn) {
         return [
           "Tavi told me everything—and Orin showed me Ivo's compass. I only mined that blue seam because the old iron bog dried up and creekstone blades kept snapping in the ruins.",
@@ -162,6 +277,12 @@ export function getAmbientNpcDialogue(
       ];
 
     case "orin":
+      if (hasOssuaryRegister) {
+        return [
+          "A list of names nobody else kept. That's a better reason to guard a room than any king's treasure.",
+          "I'll copy the names into my guest book. Not the whole tale—just enough that someone can find them again.",
+        ];
+      }
       if (hasCairn) {
         return [
           "Ivo left his compass at the Cairn so someone else could balance it. Stubborn to the bone—always tipped double for mint tea and swore Briarwood's crooked floorboards were 'charming.'",
@@ -214,6 +335,23 @@ export function getAmbientNpcDialogue(
       ];
 
     case "soren":
+      if (story.hasEvent("found-soren-whetstone") && !story.hasEvent("returned-soren-whetstone")) {
+        return [
+          "You found Ivo's whetstone? Bring it here a moment. There's always one last mark in his margins.",
+          "That little scratch points east, past the chain I marked. Keep the whetstone; Ivo would rather it travel than gather dust.",
+        ];
+      }
+      if (story.hasEvent("returned-soren-whetstone")) {
+        return [
+          "Ivo's whetstone is back in my pocket. The notch on its heel points east, just like he used to say the road did.",
+          "Take this River Quartz. I found it caught in the same briars; might be useful to Bram.",
+        ];
+      }
+      if (story.hasEvent("asked-soren-whetstone")) {
+        return [
+          "Ivo's whetstone should be near the South Ridge stalker's lair. That creature has been circling something by the old chain marks.",
+        ];
+      }
       if (hasSeam) {
         return [
           "Chipped stone on the southern ridge, eh? Ivo lent me his pocket whetstone up there last week and told me not to touch the blue seams—said they 'hold the hill together.'",

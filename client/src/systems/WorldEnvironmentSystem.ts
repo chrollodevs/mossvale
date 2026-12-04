@@ -64,7 +64,7 @@ export function computeAmbientTint(
     // Dawn: night -> warm morning -> clear
     const t = (m - 300) / 120;
     color = lerpColor(0x162544, 0xf2b57e, t);
-    alpha = lerp(0.32, 0.06, t);
+    alpha = lerp(0.27, 0.045, t);
   } else if (m >= 420 && m < 1020) {
     // Day: clear
     color = 0xf2b57e;
@@ -73,21 +73,23 @@ export function computeAmbientTint(
     // Dusk: clear -> warm amber
     const t = (m - 1020) / 150;
     color = 0xd98045;
-    alpha = lerp(0, 0.22, t);
+    alpha = lerp(0, 0.17, t);
   } else if (m >= 1170 && m < 1290) {
     // Twilight: amber -> night blue
     const t = (m - 1170) / 120;
     color = lerpColor(0xd98045, 0x162544, t);
-    alpha = lerp(0.22, 0.34, t);
+    alpha = lerp(0.17, 0.28, t);
   } else {
     // Night: readable cool indigo
     color = 0x162544;
-    alpha = 0.34;
+    alpha = 0.28;
   }
 
   if (rainIntensity > 0.01) {
-    color = lerpColor(color, 0x263b4d, rainIntensity * 0.45);
-    alpha = Math.min(0.42, alpha + rainIntensity * 0.12);
+    // Rain should cool the scene slightly while keeping pixel detail and
+    // character silhouettes readable beneath the weather layer.
+    color = lerpColor(color, 0x263b4d, rainIntensity * 0.22);
+    alpha = Math.min(0.33, alpha + rainIntensity * 0.045);
   }
 
   return { color, alpha };

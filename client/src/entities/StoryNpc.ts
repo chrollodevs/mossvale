@@ -10,6 +10,10 @@ export interface StoryNpcConfig {
   readonly textureKey: string;
   readonly animationKey: string;
   readonly frameCount: number;
+  readonly walkTextureKey?: string;
+  readonly walkAnimationKey?: string;
+  readonly walkFrameCount?: number;
+  readonly walkFrameRate?: number;
   readonly nightPosition?: { readonly x: number; readonly y: number };
 }
 
@@ -19,24 +23,52 @@ export class StoryNpc extends Phaser.Physics.Arcade.Sprite {
   private readonly shadow: Phaser.GameObjects.Image;
   private readonly dayPosition: { readonly x: number; readonly y: number };
   private readonly nightPosition: { readonly x: number; readonly y: number } | null;
+  private readonly idleTextureKey: string;
+  private readonly idleAnimationKey: string;
+  private readonly walkTextureKey: string | null;
+  private readonly walkAnimationKey: string | null;
+  private currentAnimationKey: string;
   readonly nameplate: CharacterNameplate;
 
   constructor(scene: Phaser.Scene, config: StoryNpcConfig) {
-    if (!scene.anims.exists(config.animationKey)) {
-      scene.anims.create({
+    const animationDefs = [
+      {
         key: config.animationKey,
-        frames: scene.anims.generateFrameNumbers(config.textureKey, {
-          start: 0,
-          end: config.frameCount - 1,
-        }),
+        texture: config.textureKey,
+        frameCount: config.frameCount,
         frameRate: 2.5,
-        repeat: -1,
-      });
-    }
+      },
+      ...(config.walkTextureKey !== undefined && config.walkAnimationKey !== undefined
+        ? [{
+            key: config.walkAnimationKey,
+            texture: config.walkTextureKey,
+            frameCount: config.walkFrameCount ?? 6,
+            frameRate: config.walkFrameRate ?? 8,
+          }]
+        : []),
+    ];
+    animationDefs.forEach((animation) => {
+      if (!scene.anims.exists(animation.key)) {
+        scene.anims.create({
+          key: animation.key,
+          frames: scene.anims.generateFrameNumbers(animation.texture, {
+            start: 0,
+            end: animation.frameCount - 1,
+          }),
+          frameRate: animation.frameRate,
+          repeat: -1,
+        });
+      }
+    });
 
     super(scene, config.x, config.y, config.textureKey, 0);
     this.dayPosition = { x: config.x, y: config.y };
     this.nightPosition = config.nightPosition ?? null;
+    this.idleTextureKey = config.textureKey;
+    this.idleAnimationKey = config.animationKey;
+    this.walkTextureKey = config.walkTextureKey ?? null;
+    this.walkAnimationKey = config.walkAnimationKey ?? null;
+    this.currentAnimationKey = config.animationKey;
 
     scene.add.existing(this);
     const isDynamic = this.nightPosition !== null;
@@ -71,15 +103,21 @@ export class StoryNpc extends Phaser.Physics.Arcade.Sprite {
     this.nameplate = new CharacterNameplate(scene, this, config.name);
   }
 
-  syncToPhase(dayPhase: DayPhase): void {
+  syncToPhase(_dayPhase: DayPhase): void {
     if (this.nightPosition === null) {
       return;
     }
-    const isEvening = dayPhase === "Evening" || dayPhase === "Night";
-    const dest = isEvening ? this.nightPosition : this.dayPosition;
-    this.setPosition(dest.x, dest.y);
+    // Phase changes set the destination; update() walks there over time so
+    // schedule transitions never snap a character across the town.
     this.setVelocity(0, 0);
+    this.setWalking(false);
     this.syncVisuals();
+  }
+
+  setPresentationVisible(visible: boolean): void {
+    this.setVisible(visible);
+    this.shadow.setVisible(visible);
+    this.nameplate.setVisible(visible);
   }
 
   override update(dayPhase: DayPhase = "Morning"): void {
@@ -93,12 +131,29 @@ export class StoryNpc extends Phaser.Physics.Arcade.Sprite {
         const speed = 36;
         this.setVelocity((dx / dist) * speed, (dy / dist) * speed);
         this.setFlipX(dx < 0);
+        this.setWalking(true);
       } else {
         this.setVelocity(0, 0);
         this.setFlipX(false);
+        this.setWalking(false);
       }
     }
     this.syncVisuals();
+  }
+
+  private setWalking(walking: boolean): void {
+    const textureKey = walking && this.walkTextureKey !== null
+      ? this.walkTextureKey
+      : this.idleTextureKey;
+    const animationKey = walking && this.walkAnimationKey !== null
+      ? this.walkAnimationKey
+      : this.idleAnimationKey;
+    if (animationKey === this.currentAnimationKey) {
+      return;
+    }
+    this.setTexture(textureKey, 0);
+    this.currentAnimationKey = animationKey;
+    this.play(animationKey);
   }
 
   private syncVisuals(): void {

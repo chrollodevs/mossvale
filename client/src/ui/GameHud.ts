@@ -1,6 +1,6 @@
 import { GameAudioController } from "../audio/GameAudioController";
 import { SoundtrackController } from "../audio/SoundtrackController";
-import type { PlayerCombatSnapshot } from "../systems/CombatMath";
+import { weaponMasteryRankForXp, type PlayerCombatSnapshot } from "../systems/CombatMath";
 import {
   WORKSHOP_RECIPES,
   canCraftRecipe,
@@ -10,6 +10,7 @@ import {
 import {
   ITEM_CATEGORY_META,
   ITEM_DEFINITIONS,
+  getItemDefinition,
   type ItemId,
 } from "../systems/ItemDefinitions";
 import { getItemIconUrl } from "./ItemIconRegistry";
@@ -31,6 +32,38 @@ import {
   type PlayerAppearanceId,
 } from "../systems/CharacterProfile";
 import type { StoryChapterSnapshot } from "../systems/StoryChapter";
+import {
+  CurrencyWallet,
+  BRAM_SHOP_OFFERS,
+  JESSIE_TAILOR_OFFERS,
+  purchaseOffer,
+  purchaseTailorOffer,
+  type TailorOffer,
+} from "../systems/EconomySystem";
+import type { CapeId } from "../systems/CosmeticDefinitions";
+import { CAPE_DEFINITIONS } from "../systems/CosmeticDefinitions";
+
+interface ChestStorageUiState {
+  readonly overlay: HTMLDivElement;
+  readonly playerGrid: HTMLDivElement;
+  readonly chestGrid: HTMLDivElement;
+  readonly chestInventory: Inventory;
+  readonly amount: HTMLInputElement;
+  readonly transferButton: HTMLButtonElement;
+  readonly status: HTMLElement;
+  unsubscribePlayer: () => void;
+  unsubscribeChest: () => void;
+  readonly onClose: () => void;
+  readonly onRecover?: () => boolean;
+  selected: { readonly side: "player" | "chest"; readonly index: number } | null;
+}
+
+interface MainMenuHandlers {
+  readonly onStart: () => void;
+  readonly onCustomize: () => void;
+  readonly onNewGame: () => void;
+  readonly onSettings: () => void;
+}
 
 const HUD_MARKUP = `
   <div class="game-hud-stage">
@@ -39,15 +72,34 @@ const HUD_MARKUP = `
       <span data-interaction-label></span>
     </div>
 
+    <section class="main-menu-overlay" data-main-menu role="dialog" aria-modal="true" aria-labelledby="main-menu-title" aria-describedby="main-menu-description" aria-hidden="true" hidden>
+      <div class="main-menu-scene-wash" aria-hidden="true"></div>
+      <div class="main-menu-card">
+        <span class="main-menu-eyebrow">A PLACE TO RETURN TO</span>
+        <h1 id="main-menu-title">Mossvale</h1>
+        <p id="main-menu-description">Creek paths, warm windows, and a little room to wander.</p>
+        <p class="main-menu-save-status" data-main-menu-status></p>
+        <div class="main-menu-actions">
+          <button type="button" data-main-menu-start>Start Game</button>
+          <button type="button" data-main-menu-customize>Customize Character</button>
+          <button type="button" data-main-menu-settings>Settings</button>
+          <button type="button" class="main-menu-reset" data-main-menu-new-game>New Game / Reset Character</button>
+        </div>
+        <span class="main-menu-footnote">Progress saves automatically in this browser.</span>
+      </div>
+    </section>
+
     <button class="inventory-button" type="button" aria-label="Open inventory (Tab)" aria-expanded="false" aria-controls="inventory-panel">
       PACK <span data-inventory-count>0 / 16</span>
     </button>
+    <div class="currency-pill" data-currency aria-label="Bridge Marks balance">◈ <span data-currency-value>0</span> Bridge Marks</div>
     <div class="player-status-bar" data-player-status hidden>
       <div class="status-hp-track" aria-label="Health">
         <div class="status-hp-fill" data-hp-fill></div>
         <span class="status-hp-text" data-hp-text>100 / 100</span>
       </div>
       <span class="status-weapon-pill" data-equipped-weapon>Ashwood Staff</span>
+      <span class="status-tool-pill" data-equipped-tool hidden>Ironwood Pickaxe</span>
     </div>
     <div class="world-clock-pill" data-world-clock hidden>08:30 · Morning</div>
     <button class="game-menu-button" type="button" aria-label="Open game menu" aria-expanded="false" aria-controls="game-menu">
@@ -64,10 +116,19 @@ const HUD_MARKUP = `
         </div>
       </div>
       <div class="quest-tracker-body" data-quest-body>
+        <span class="quest-section-label">MAIN STORY</span>
         <h2 data-quest-title></h2>
         <ul class="quest-completed-log" data-quest-log hidden></ul>
         <p data-quest-objective></p>
         <p class="quest-optional" data-quest-optional></p>
+        <section class="quest-journal-section" data-journal-side-section hidden>
+          <span class="quest-section-label">SIDE STORIES</span>
+          <ul class="quest-journal-list" data-journal-side-quests></ul>
+        </section>
+        <section class="quest-journal-section" data-journal-discovery-section hidden>
+          <span class="quest-section-label">DISCOVERIES &amp; PEOPLE</span>
+          <ul class="quest-journal-list quest-discoveries" data-journal-discoveries></ul>
+        </section>
       </div>
     </section>
 
@@ -80,25 +141,33 @@ const HUD_MARKUP = `
         </header>
         <div class="character-creator-content">
           <div class="character-preview-frame">
-            <canvas data-character-preview width="96" height="128" aria-label="Selected character preview"></canvas>
+            <canvas data-character-preview width="128" height="128" aria-label="Animated selected character preview"></canvas>
             <span>YOUR TRAVELER</span>
           </div>
           <div class="character-creator-fields">
             <label class="character-name-field" for="character-name">
               <span>NAME</span>
-              <input id="character-name" data-character-name type="text" maxlength="32" autocomplete="nickname" placeholder="e.g. Rowan" required />
+              <input id="character-name" data-character-name type="text" maxlength="16" autocomplete="nickname" placeholder="e.g. Rowan" required />
             </label>
             <fieldset class="character-appearance-field">
               <legend>TRAVEL COAT</legend>
               <div class="character-appearance-options" data-character-options></div>
               <p data-character-appearance-description></p>
             </fieldset>
+          <fieldset class="character-cape-field">
+            <legend>TRAVEL CAPE</legend>
+            <div class="character-cape-options" data-character-capes></div>
+            <p data-character-cape-description></p>
+          </fieldset>
           </div>
         </div>
         <p class="character-creator-error" data-character-error role="alert" hidden></p>
         <footer class="character-creator-footer">
-          <span>Your name is only saved for this browser session.</span>
-          <button type="submit" data-character-submit>BEGIN EXPLORING</button>
+          <span data-character-footer-hint>Your name is saved with this browser's Mossvale save.</span>
+          <div class="character-creator-footer-actions">
+            <button type="button" data-character-cancel>BACK</button>
+            <button type="submit" data-character-submit>BEGIN EXPLORING</button>
+          </div>
         </footer>
       </form>
     </section>
@@ -118,7 +187,9 @@ const HUD_MARKUP = `
         <div class="inventory-content">
           <div class="inventory-grid" data-inventory-grid role="group" aria-label="Inventory items"></div>
           <aside class="inventory-details" aria-live="polite">
-            <span class="inventory-detail-icon" data-inventory-detail-icon aria-hidden="true"></span>
+            <span class="inventory-detail-frame" aria-hidden="true">
+              <span class="inventory-detail-icon" data-inventory-detail-icon></span>
+            </span>
             <p class="inventory-detail-label">SELECTED FIND</p>
             <h3 data-inventory-item-name>Your pack is empty</h3>
             <p class="inventory-detail-quantity" data-inventory-item-quantity></p>
@@ -126,12 +197,33 @@ const HUD_MARKUP = `
               Look for useful things along the paths and creek.
             </p>
             <button class="inventory-action-button" type="button" data-inventory-action hidden></button>
+            <label class="inventory-quantity-control">AMOUNT <input data-inventory-quantity type="number" min="1" value="1" inputmode="numeric" /></label>
+            <div class="inventory-management-actions">
+              <button type="button" data-split-stack>Split stack</button>
+              <button type="button" data-discard-stack>Discard</button>
+            </div>
           </aside>
         </div>
         <footer class="inventory-footer">
           <span>Gather with <kbd>E</kbd> · Heal with <kbd>Q</kbd></span>
           <span>Close with <kbd>Tab</kbd> or <kbd>Esc</kbd></span>
         </footer>
+      </div>
+      <div class="inventory-discard-zone" data-inventory-discard-zone hidden aria-hidden="true">
+        <strong>Drop outside the pack to discard</strong>
+        <span>You will confirm before anything is removed.</span>
+      </div>
+    </section>
+
+    <section class="shop-overlay" data-shop-panel role="dialog" aria-modal="true" aria-labelledby="shop-title" aria-hidden="true" hidden>
+      <div class="workshop-window shop-window">
+        <header class="inventory-heading">
+          <div><span class="inventory-eyebrow" data-shop-eyebrow>BRAM'S FORGE</span><h2 id="shop-title" data-shop-title>Smith's weapon rack</h2></div>
+          <div class="inventory-heading-actions"><span data-shop-balance></span><button type="button" data-shop-close aria-label="Close shop">×</button></div>
+        </header>
+        <p class="shop-intro" data-shop-intro>Bram trades careful work for Bridge Marks and useful materials. Crafted weapons remain available at the workshop.</p>
+        <div class="shop-offers" data-shop-offers></div>
+        <footer class="inventory-footer"><span>Bridge Marks come from journal milestones and first victories.</span><span>Close with <kbd>Esc</kbd></span></footer>
       </div>
     </section>
 
@@ -170,6 +262,10 @@ const HUD_MARKUP = `
           <input data-sound-effects-enabled type="checkbox" checked />
           <span>Sound effects</span>
         </label>
+        <label class="menu-audio-toggle">
+          <input data-ambient-enabled type="checkbox" checked />
+          <span>Coastal and environmental ambience</span>
+        </label>
         <p class="music-track" data-music-track aria-live="polite"></p>
         <div class="music-track-actions">
           <button type="button" data-track-previous aria-label="Play previous track">PREV</button>
@@ -183,6 +279,10 @@ const HUD_MARKUP = `
           <span>Sound effects volume · <strong data-sfx-volume-value>70%</strong></span>
           <input data-sfx-volume type="range" min="0" max="1" step="0.01" value="0.7" aria-label="Sound effects volume" />
         </label>
+        <label class="music-volume-label">
+          <span>Ambient volume · <strong data-ambient-volume-value>48%</strong></span>
+          <input data-ambient-volume type="range" min="0" max="1" step="0.01" value="0.48" aria-label="Ambient volume" />
+        </label>
         <p class="music-status" data-music-status role="status" aria-live="polite"></p>
       </section>
 
@@ -192,6 +292,7 @@ const HUD_MARKUP = `
           <div><dt>Move</dt><dd>WASD / Arrows</dd></div>
           <div><dt>Sprint</dt><dd>Hold Shift</dd></div>
           <div><dt>Attack</dt><dd>Space / Click</dd></div>
+          <div><dt>Weapon skill</dt><dd>G · weapon-specific</dd></div>
           <div><dt>Use Salve</dt><dd>Q</dd></div>
           <div><dt>Interact</dt><dd>E</dd></div>
           <div><dt>Inventory</dt><dd>Tab</dd></div>
@@ -226,10 +327,17 @@ export class GameHud {
   private readonly menuButton: HTMLButtonElement;
   private readonly menuPanel: HTMLElement;
   private readonly menuCloseButton: HTMLButtonElement;
+  private readonly mainMenu: HTMLElement;
+  private readonly mainMenuStatus: HTMLElement;
+  private readonly mainMenuStartButton: HTMLButtonElement;
+  private readonly mainMenuCustomizeButton: HTMLButtonElement;
+  private readonly mainMenuSettingsButton: HTMLButtonElement;
+  private readonly mainMenuNewGameButton: HTMLButtonElement;
   private readonly inventoryButton: HTMLButtonElement;
   private readonly inventoryPanel: HTMLElement;
   private readonly inventoryCloseButton: HTMLButtonElement;
   private readonly inventoryGrid: HTMLElement;
+  private readonly inventoryDiscardZone: HTMLElement;
   private readonly inventoryCount: HTMLElement;
   private readonly inventorySummary: HTMLElement;
   private readonly inventoryItemName: HTMLElement;
@@ -237,15 +345,27 @@ export class GameHud {
   private readonly inventoryItemDescription: HTMLElement;
   private readonly inventoryDetailIcon: HTMLElement;
   private readonly inventoryActionButton: HTMLButtonElement;
+  private readonly inventoryQuantity: HTMLInputElement;
+  private readonly splitStackButton: HTMLButtonElement;
+  private readonly discardStackButton: HTMLButtonElement;
   private readonly playerStatusBar: HTMLElement;
   private readonly worldClockPill: HTMLElement;
   private readonly newGameButton: HTMLButtonElement;
   private readonly hpFill: HTMLElement;
   private readonly hpText: HTMLElement;
   private readonly equippedWeaponLabel: HTMLElement;
+  private readonly equippedToolLabel: HTMLElement;
   private readonly workshopPanel: HTMLElement;
   private readonly workshopCloseButton: HTMLButtonElement;
   private readonly workshopRecipes: HTMLElement;
+  private readonly shopPanel: HTMLElement;
+  private readonly shopOffers: HTMLElement;
+  private readonly shopBalance: HTMLElement;
+  private readonly shopEyebrow: HTMLElement;
+  private readonly shopTitle: HTMLElement;
+  private readonly shopIntro: HTMLElement;
+  private readonly currencyValue: HTMLElement;
+  private readonly shopCloseButton: HTMLButtonElement;
   private readonly worldNotice: HTMLElement;
   private readonly questTracker: HTMLElement;
   private readonly questBody: HTMLElement;
@@ -255,11 +375,22 @@ export class GameHud {
   private readonly questLog: HTMLElement;
   private readonly questObjective: HTMLElement;
   private readonly questOptional: HTMLElement;
+  private readonly questSideStories: HTMLElement;
+  private readonly questSideSection: HTMLElement;
+  private readonly questDiscoveries: HTMLElement;
+  private readonly questDiscoverySection: HTMLElement;
   private readonly characterCreator: HTMLElement;
   private readonly characterForm: HTMLFormElement;
   private readonly characterName: HTMLInputElement;
   private readonly characterOptions: HTMLElement;
+  private readonly characterCapes: HTMLElement;
   private readonly characterAppearanceDescription: HTMLElement;
+  private readonly characterCapeDescription: HTMLElement;
+  private readonly characterCreatorTitle: HTMLElement;
+  private readonly characterCreatorDescription: HTMLElement;
+  private readonly characterFooterHint: HTMLElement;
+  private readonly characterSubmitButton: HTMLButtonElement;
+  private readonly characterCancelButton: HTMLButtonElement;
   private readonly characterError: HTMLElement;
   private readonly characterPreview: HTMLCanvasElement;
   private readonly characterPreviewContext: CanvasRenderingContext2D;
@@ -271,8 +402,11 @@ export class GameHud {
   private readonly volumeValue: HTMLElement;
   private readonly sfxVolumeInput: HTMLInputElement;
   private readonly sfxVolumeValue: HTMLElement;
+  private readonly ambientVolumeInput: HTMLInputElement;
+  private readonly ambientVolumeValue: HTMLElement;
   private readonly enabledInput: HTMLInputElement;
   private readonly soundEffectsEnabledInput: HTMLInputElement;
+  private readonly ambientEnabledInput: HTMLInputElement;
   private readonly previousButton: HTMLButtonElement;
   private readonly nextButton: HTMLButtonElement;
   private readonly dialoguePanel: HTMLElement;
@@ -284,28 +418,59 @@ export class GameHud {
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribe: () => void;
   private readonly sfxUnsubscribe: () => void;
+  private readonly ambientUnsubscribe: () => void;
   private readonly inventoryUnsubscribe: () => void;
+  private walletUnsubscribe: (() => void) | null = null;
+  private wallet: CurrencyWallet | null = null;
+  private onEconomySave: (() => void) | null = null;
+  private hasStoryEvent: ((event: import("../systems/StoryChapter").ChapterEvent) => boolean) | null = null;
+  private ownedCapeIds = new Set<CapeId>();
+  private ownedAppearanceIds = new Set<PlayerAppearanceId>([DEFAULT_APPEARANCE_ID]);
+  private onTailorPurchase: ((offer: import("../systems/EconomySystem").TailorOffer) => void) | null = null;
+  private shopOpen = false;
+  private shopMode: "bram" | "tailor" = "bram";
   private menuOpen = false;
+  private mainMenuOpen = false;
+  private returnToMainMenuAfterSettings = false;
+  private mainMenuHandlers: MainMenuHandlers | null = null;
   private inventoryOpen = false;
   private workshopOpen = false;
   private workshopMode: "workshop" | "field" | "barbecue" = "workshop";
   private questCollapsed = false;
   private selectedStackIndex: number | null = null;
+  private draggingSlotIndex: number | null = null;
   private equippedWeaponId: WeaponId = "ashwood_staff";
+  private equippedWeaponMasteryRank = -1;
+  private equippedCapeId: CapeId | null = null;
+  private equippedToolId: "explorer_pick" | null = null;
   private onEquipWeapon: ((weaponId: WeaponId) => void) | null = null;
-  private onUseSalve: ((itemId?: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb") => void) | null = null;
+  private onEquipCape: ((capeId: CapeId | null) => void) | null = null;
+  private onEquipTool: ((toolId: "explorer_pick" | null) => void) | null = null;
+  private onUseSalve: ((itemId?: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb" | "small_health_potion") => void) | null = null;
+  private cookingExitHandler: (() => void) | null = null;
   private onCraftItem: ((itemId: ItemId) => void) | null = null;
+  private onPlaceStorageChest: ((slotIndex: number) => void) | null = null;
+  private onCancelChestPlacement: (() => void) | null = null;
+  private chestPlacementActive = false;
+  private chestStorageUi: ChestStorageUiState | null = null;
   private onNewGame: (() => void) | null = null;
   private inventoryReturnFocus: HTMLElement | null = null;
   private noticeTimer: number | null = null;
   private characterCreatorOpen = false;
   private selectedAppearance: PlayerAppearanceId = DEFAULT_APPEARANCE_ID;
-  private previewForAppearance: ((appearanceId: PlayerAppearanceId) => HTMLCanvasElement) | null =
-    null;
+  private selectedCapeId: CapeId | null = null;
+  private initialCharacterProfile: CharacterProfile | null = null;
+  private initialCapeId: CapeId | null = null;
+  private previewSource: HTMLCanvasElement | null = null;
+  private previewAnimationTimer: number | null = null;
+  private previewStartedAt = 0;
+  private previewForAppearance: ((appearanceId: PlayerAppearanceId, capeId: CapeId | null) => HTMLCanvasElement) | null = null;
   private onAppearanceChange: ((appearanceId: PlayerAppearanceId) => void) | null =
     null;
-  private onCharacterCreated: ((profile: CharacterProfile) => void) | null =
+  private onCapePreviewChange: ((capeId: CapeId | null) => void) | null = null;
+  private onCharacterCreated: ((profile: CharacterProfile, capeId: CapeId | null) => void) | null =
     null;
+  private onCharacterCancel: (() => void) | null = null;
   private dialogueLines: readonly string[] = [];
   private dialogueIndex = 0;
   private dialogueOnClose: (() => void) | null = null;
@@ -336,6 +501,12 @@ export class GameHud {
     this.menuPanel = this.getRequiredElement<HTMLElement>(".game-menu-panel");
     this.menuCloseButton =
       this.getRequiredElement<HTMLButtonElement>(".game-menu-close");
+    this.mainMenu = this.getRequiredElement<HTMLElement>("[data-main-menu]");
+    this.mainMenuStatus = this.getRequiredElement<HTMLElement>("[data-main-menu-status]");
+    this.mainMenuStartButton = this.getRequiredElement<HTMLButtonElement>("[data-main-menu-start]");
+    this.mainMenuCustomizeButton = this.getRequiredElement<HTMLButtonElement>("[data-main-menu-customize]");
+    this.mainMenuSettingsButton = this.getRequiredElement<HTMLButtonElement>("[data-main-menu-settings]");
+    this.mainMenuNewGameButton = this.getRequiredElement<HTMLButtonElement>("[data-main-menu-new-game]");
     this.inventoryButton =
       this.getRequiredElement<HTMLButtonElement>(".inventory-button");
     this.inventoryPanel =
@@ -344,6 +515,8 @@ export class GameHud {
       this.getRequiredElement<HTMLButtonElement>("[data-inventory-close]");
     this.inventoryGrid =
       this.getRequiredElement<HTMLElement>("[data-inventory-grid]");
+    this.inventoryDiscardZone =
+      this.getRequiredElement<HTMLElement>("[data-inventory-discard-zone]");
     this.inventoryCount =
       this.getRequiredElement<HTMLElement>("[data-inventory-count]");
     this.inventorySummary =
@@ -364,6 +537,9 @@ export class GameHud {
       );
     this.inventoryActionButton =
       this.getRequiredElement<HTMLButtonElement>("[data-inventory-action]");
+    this.inventoryQuantity = this.getRequiredElement<HTMLInputElement>("[data-inventory-quantity]");
+    this.splitStackButton = this.getRequiredElement<HTMLButtonElement>("[data-split-stack]");
+    this.discardStackButton = this.getRequiredElement<HTMLButtonElement>("[data-discard-stack]");
     this.playerStatusBar =
       this.getRequiredElement<HTMLElement>("[data-player-status]");
     this.worldClockPill =
@@ -374,12 +550,21 @@ export class GameHud {
     this.hpText = this.getRequiredElement<HTMLElement>("[data-hp-text]");
     this.equippedWeaponLabel =
       this.getRequiredElement<HTMLElement>("[data-equipped-weapon]");
+    this.equippedToolLabel = this.getRequiredElement<HTMLElement>("[data-equipped-tool]");
     this.workshopPanel =
       this.getRequiredElement<HTMLElement>("[data-workshop-panel]");
     this.workshopCloseButton =
       this.getRequiredElement<HTMLButtonElement>("[data-workshop-close]");
     this.workshopRecipes =
       this.getRequiredElement<HTMLElement>("[data-workshop-recipes]");
+    this.shopPanel = this.getRequiredElement<HTMLElement>("[data-shop-panel]");
+    this.shopOffers = this.getRequiredElement<HTMLElement>("[data-shop-offers]");
+    this.shopBalance = this.getRequiredElement<HTMLElement>("[data-shop-balance]");
+    this.shopEyebrow = this.getRequiredElement<HTMLElement>("[data-shop-eyebrow]");
+    this.shopTitle = this.getRequiredElement<HTMLElement>("[data-shop-title]");
+    this.shopIntro = this.getRequiredElement<HTMLElement>("[data-shop-intro]");
+    this.currencyValue = this.getRequiredElement<HTMLElement>("[data-currency-value]");
+    this.shopCloseButton = this.getRequiredElement<HTMLButtonElement>("[data-shop-close]");
     this.worldNotice =
       this.getRequiredElement<HTMLElement>("[data-world-notice]");
     this.questTracker =
@@ -398,6 +583,14 @@ export class GameHud {
       this.getRequiredElement<HTMLElement>("[data-quest-objective]");
     this.questOptional =
       this.getRequiredElement<HTMLElement>("[data-quest-optional]");
+    this.questSideStories =
+      this.getRequiredElement<HTMLElement>("[data-journal-side-quests]");
+    this.questSideSection =
+      this.getRequiredElement<HTMLElement>("[data-journal-side-section]");
+    this.questDiscoveries =
+      this.getRequiredElement<HTMLElement>("[data-journal-discoveries]");
+    this.questDiscoverySection =
+      this.getRequiredElement<HTMLElement>("[data-journal-discovery-section]");
     this.characterCreator =
       this.getRequiredElement<HTMLElement>("[data-character-creator]");
     this.characterForm =
@@ -406,10 +599,17 @@ export class GameHud {
       this.getRequiredElement<HTMLInputElement>("[data-character-name]");
     this.characterOptions =
       this.getRequiredElement<HTMLElement>("[data-character-options]");
+    this.characterCapes = this.getRequiredElement<HTMLElement>("[data-character-capes]");
     this.characterAppearanceDescription =
       this.getRequiredElement<HTMLElement>(
         "[data-character-appearance-description]",
       );
+    this.characterCapeDescription = this.getRequiredElement<HTMLElement>("[data-character-cape-description]");
+    this.characterCreatorTitle = this.getRequiredElement<HTMLElement>("#character-creator-title");
+    this.characterCreatorDescription = this.getRequiredElement<HTMLElement>("#character-creator-description");
+    this.characterFooterHint = this.getRequiredElement<HTMLElement>("[data-character-footer-hint]");
+    this.characterSubmitButton = this.getRequiredElement<HTMLButtonElement>("[data-character-submit]");
+    this.characterCancelButton = this.getRequiredElement<HTMLButtonElement>("[data-character-cancel]");
     this.characterError =
       this.getRequiredElement<HTMLElement>("[data-character-error]");
     this.characterPreview =
@@ -433,11 +633,16 @@ export class GameHud {
       this.getRequiredElement<HTMLInputElement>("[data-sfx-volume]");
     this.sfxVolumeValue =
       this.getRequiredElement<HTMLElement>("[data-sfx-volume-value]");
+    this.ambientVolumeInput =
+      this.getRequiredElement<HTMLInputElement>("[data-ambient-volume]");
+    this.ambientVolumeValue =
+      this.getRequiredElement<HTMLElement>("[data-ambient-volume-value]");
     this.enabledInput =
       this.getRequiredElement<HTMLInputElement>("[data-music-enabled]");
     this.soundEffectsEnabledInput = this.getRequiredElement<HTMLInputElement>(
       "[data-sound-effects-enabled]",
     );
+    this.ambientEnabledInput = this.getRequiredElement<HTMLInputElement>("[data-ambient-enabled]");
     this.soundEffectsEnabledInput.checked = this.gameAudio.isEnabled;
     this.previousButton =
       this.getRequiredElement<HTMLButtonElement>("[data-track-previous]");
@@ -457,23 +662,37 @@ export class GameHud {
       this.getRequiredElement<HTMLButtonElement>("[data-dialogue-close]");
 
     this.menuPanel.setAttribute("inert", "");
+    this.mainMenu.setAttribute("inert", "");
     this.inventoryPanel.setAttribute("inert", "");
     this.workshopPanel.setAttribute("inert", "");
+    this.shopPanel.setAttribute("inert", "");
     this.host.append(this.root);
     this.menuButton.addEventListener("click", this.toggleMenu);
     this.menuCloseButton.addEventListener("click", this.closeMenuFromButton);
+    this.mainMenuStartButton.addEventListener("click", () => this.mainMenuHandlers?.onStart());
+    this.mainMenuCustomizeButton.addEventListener("click", () => this.mainMenuHandlers?.onCustomize());
+    this.mainMenuSettingsButton.addEventListener("click", () => this.mainMenuHandlers?.onSettings());
+    this.mainMenuNewGameButton.addEventListener("click", () => this.mainMenuHandlers?.onNewGame());
     this.inventoryButton.addEventListener("click", this.toggleInventory);
     this.inventoryCloseButton.addEventListener(
       "click",
       this.closeInventoryFromButton,
     );
     this.inventoryGrid.addEventListener("click", this.handleInventoryItemClick);
+    this.inventoryGrid.addEventListener("dragstart", this.handleInventoryDragStart);
+    this.inventoryGrid.addEventListener("dragover", this.handleInventoryDragOver);
+    this.inventoryGrid.addEventListener("drop", this.handleInventoryDrop);
+    this.inventoryGrid.addEventListener("dragend", this.handleInventoryDragEnd);
     this.inventoryActionButton.addEventListener(
       "click",
       this.handleInventoryActionClick,
     );
+    this.splitStackButton.addEventListener("click", this.handleSplitStack);
+    this.discardStackButton.addEventListener("click", this.handleDiscardStack);
     this.workshopCloseButton.addEventListener("click", this.closeWorkshop);
     this.workshopRecipes.addEventListener("click", this.handleWorkshopClick);
+    this.shopCloseButton.addEventListener("click", this.closeShop);
+    this.shopOffers.addEventListener("click", this.handleShopClick);
     this.questToggleButton.addEventListener("click", this.toggleQuestTracker);
     try {
       this.applyQuestCollapsed(
@@ -490,8 +709,10 @@ export class GameHud {
     });
     this.enabledInput.addEventListener("change", this.toggleMusic);
     this.soundEffectsEnabledInput.addEventListener("change", this.toggleSoundEffects);
+    this.ambientEnabledInput.addEventListener("change", this.toggleAmbient);
     this.volumeInput.addEventListener("input", this.changeVolume);
     this.sfxVolumeInput.addEventListener("input", this.changeSfxVolume);
+    this.ambientVolumeInput.addEventListener("input", this.changeAmbientVolume);
     this.previousButton.addEventListener("click", this.selectPreviousTrack);
     this.nextButton.addEventListener("click", this.selectNextTrack);
     this.dialogueNext.addEventListener("click", this.advanceDialogue);
@@ -501,8 +722,12 @@ export class GameHud {
       "click",
       this.selectCharacterAppearance,
     );
+    this.characterCapes.addEventListener("click", this.selectCharacterCape);
+    this.characterCancelButton.addEventListener("click", this.cancelCharacterCreator);
     this.characterName.addEventListener("input", this.clearCharacterError);
     document.addEventListener("pointerdown", this.handleOutsidePointerDown);
+    document.addEventListener("dragover", this.handleInventoryDocumentDragOver);
+    document.addEventListener("drop", this.handleInventoryDocumentDrop);
     document.addEventListener("keydown", this.handleKeyDown);
 
     this.resizeObserver = new ResizeObserver(this.positionOverlay);
@@ -511,6 +736,7 @@ export class GameHud {
     this.positionOverlay();
     this.unsubscribe = this.soundtrack.subscribe(this.updateAudioControls);
     this.sfxUnsubscribe = this.gameAudio.subscribe(this.updateSfxControls);
+    this.ambientUnsubscribe = this.gameAudio.subscribeAmbient(this.updateAmbientControls);
     this.inventoryUnsubscribe = this.inventory.subscribe(
       this.renderInventory,
     );
@@ -519,22 +745,303 @@ export class GameHud {
   get isInputCaptured(): boolean {
     return (
       this.menuOpen ||
+      this.mainMenuOpen ||
       this.inventoryOpen ||
       this.workshopOpen ||
+      this.shopOpen ||
       this.characterCreatorOpen ||
+      this.chestStorageUi !== null ||
       !this.dialoguePanel.hidden
     );
   }
 
   setCombatHandlers(
     onEquipWeapon: (weaponId: WeaponId) => void,
-    onUseSalve: (itemId?: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb") => void,
+    onUseSalve: (itemId?: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb" | "small_health_potion") => void,
     onCraftItem?: (itemId: ItemId) => void,
+    onEquipCape?: (capeId: CapeId | null) => void,
+    onEquipTool?: (toolId: "explorer_pick" | null) => void,
   ): void {
     this.onEquipWeapon = onEquipWeapon;
     this.onUseSalve = onUseSalve;
     this.onCraftItem = onCraftItem ?? null;
+    this.onEquipCape = onEquipCape ?? null;
+    this.onEquipTool = onEquipTool ?? null;
   }
+
+  setStorageChestHandlers(
+    onPlace: (slotIndex: number) => void,
+    onCancelPlacement: () => void,
+  ): void {
+    this.onPlaceStorageChest = onPlace;
+    this.onCancelChestPlacement = onCancelPlacement;
+    this.renderInventory(this.inventory.getSnapshot());
+  }
+
+  setChestPlacementActive(active: boolean): void {
+    this.chestPlacementActive = active;
+  }
+
+  openChestStorage(chestInventory: Inventory, onClose: () => void, onRecover?: () => boolean): void {
+    this.closeChestStorage(false);
+    this.setInventoryOpen(false, false);
+    const overlay = document.createElement("div");
+    overlay.className = "chest-storage-overlay";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", "Trail chest storage");
+    overlay.innerHTML = `
+      <section class="chest-storage-window">
+        <header class="chest-storage-heading">
+          <div><span class="inventory-eyebrow">MOSSVALE FIELD KIT</span><h2>Trail Chest</h2></div>
+          <button type="button" data-storage-close aria-label="Close chest">×</button>
+        </header>
+        <div class="chest-storage-columns">
+          <section class="chest-storage-side"><h3>Your pack <span data-player-storage-count></span></h3><div class="chest-storage-grid player-storage-grid" data-player-storage-grid></div></section>
+          <section class="chest-storage-side"><h3>Chest <span data-chest-storage-count></span></h3><div class="chest-storage-grid chest-storage-grid-items" data-chest-storage-grid></div></section>
+        </div>
+        <div class="chest-storage-transfer">
+          <span data-storage-selection>Select an item in either grid.</span>
+          <label>AMOUNT <input data-storage-amount type="number" min="1" value="1" inputmode="numeric"></label>
+          <button type="button" data-storage-transfer disabled>Store selected stack</button>
+        </div>
+        ${onRecover === undefined ? "" : `<div class="chest-storage-recovery"><span data-storage-recovery-hint>Equip your Ironwood Pickaxe to break this chest and carry its contents.</span><button type="button" data-storage-recover>Break chest with pickaxe</button></div>`}
+        <footer class="chest-storage-footer"><span>Contents are saved with your Mossvale save.</span><span>Close with <kbd>Esc</kbd></span></footer>
+      </section>`;
+    const playerGrid = overlay.querySelector<HTMLDivElement>("[data-player-storage-grid]");
+    const chestGrid = overlay.querySelector<HTMLDivElement>("[data-chest-storage-grid]");
+    const amount = overlay.querySelector<HTMLInputElement>("[data-storage-amount]");
+    const transferButton = overlay.querySelector<HTMLButtonElement>("[data-storage-transfer]");
+    const status = overlay.querySelector<HTMLElement>("[data-storage-selection]");
+    const playerCount = overlay.querySelector<HTMLElement>("[data-player-storage-count]");
+    const chestCount = overlay.querySelector<HTMLElement>("[data-chest-storage-count]");
+    const closeButton = overlay.querySelector<HTMLButtonElement>("[data-storage-close]");
+    const recoverButton = overlay.querySelector<HTMLButtonElement>("[data-storage-recover]");
+    const recoverHint = overlay.querySelector<HTMLElement>("[data-storage-recovery-hint]");
+    if (playerGrid === null || chestGrid === null || amount === null || transferButton === null ||
+      status === null || playerCount === null || chestCount === null || closeButton === null) {
+      throw new Error("The chest storage interface is missing a required control.");
+    }
+    this.stage.append(overlay);
+    this.canvas.inert = true;
+    const state: ChestStorageUiState = {
+      overlay,
+      playerGrid,
+      chestGrid,
+      chestInventory,
+      amount,
+      transferButton,
+      status,
+      unsubscribePlayer: (): void => {},
+      unsubscribeChest: (): void => {},
+      onClose,
+      ...(onRecover === undefined ? {} : { onRecover }),
+      selected: null,
+    };
+    this.chestStorageUi = state;
+    const render = (): void => {
+      if (this.chestStorageUi !== state) return;
+      const playerSnapshot = this.inventory.getSnapshot();
+      const chestSnapshot = chestInventory.getSnapshot();
+      if (recoverButton !== null && recoverHint !== null) {
+        const hasPick = playerSnapshot.slots.some((stack) => stack?.itemId === "explorer_pick");
+        const pickEquipped = hasPick && this.equippedToolId === "explorer_pick";
+        recoverButton.disabled = !pickEquipped;
+        recoverButton.textContent = "Break chest with pickaxe";
+        recoverHint.textContent = pickEquipped
+          ? "Break this chest and carry its contents intact."
+          : hasPick
+            ? "Equip your Ironwood Pickaxe before breaking this chest."
+            : "Craft an Ironwood Pickaxe, then equip it to recover this chest.";
+      }
+      playerCount.textContent = `${playerSnapshot.occupiedSlots}/${playerSnapshot.capacity}`;
+      chestCount.textContent = `${chestSnapshot.occupiedSlots}/${chestSnapshot.capacity}`;
+      this.renderStorageGrid(playerGrid, playerSnapshot, "player", state);
+      this.renderStorageGrid(chestGrid, chestSnapshot, "chest", state);
+      const selected = state.selected;
+      const stack = selected === null
+        ? null
+        : (selected.side === "player" ? playerSnapshot : chestSnapshot).slots[selected.index] ?? null;
+      if (stack === null || selected === null) {
+        state.status.textContent = "Select an item in either grid.";
+        state.transferButton.disabled = true;
+        state.transferButton.textContent = "Store selected stack";
+        state.amount.disabled = true;
+        return;
+      }
+      const definition = ITEM_DEFINITIONS[stack.itemId];
+      state.status.textContent = `${definition.name} · ${stack.quantity} · ${selected.side === "player" ? "in your pack" : "in the chest"}`;
+      state.transferButton.textContent = selected.side === "player" ? "Store selected stack" : "Take selected stack";
+      state.amount.disabled = stack.itemId === "storage_chest";
+      state.amount.max = String(stack.quantity);
+      const quantity = Number(state.amount.value);
+      const targetInventory = selected.side === "player" ? chestInventory : this.inventory;
+      state.transferButton.disabled = stack.itemId === "storage_chest" ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > stack.quantity ||
+        !targetInventory.canAdd(stack.itemId, quantity);
+    };
+    state.unsubscribePlayer = this.inventory.subscribe(render);
+    state.unsubscribeChest = chestInventory.subscribe(render);
+    amount.addEventListener("input", render);
+    overlay.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest("[data-storage-close]") !== null) {
+        this.closeChestStorage();
+        return;
+      }
+      if (event.target.closest("[data-storage-transfer]") !== null) {
+        const selected = state.selected;
+        if (selected === null) return;
+        const source = selected.side === "player" ? this.inventory : chestInventory;
+        const destination = selected.side === "player" ? chestInventory : this.inventory;
+        const result = source.transferSlotTo(destination, selected.index, Number(state.amount.value));
+        if (result.ok) {
+          this.gameAudio.playPickup();
+          state.selected = null;
+          state.amount.value = "1";
+          state.status.textContent = "Stack transferred.";
+        } else {
+          state.status.textContent = result.reason === "full" ? "There is not enough room in the other grid." : "That stack changed; select it again.";
+        }
+        render();
+        return;
+      }
+      if (event.target.closest("[data-storage-recover]") !== null) {
+        if (state.onRecover === undefined) return;
+        recoverButton!.disabled = true;
+        const recovered = state.onRecover();
+        if (recovered) this.closeChestStorage();
+        else render();
+        return;
+      }
+      const slot = event.target.closest<HTMLButtonElement>("[data-storage-side][data-storage-index]");
+      if (slot === null) return;
+      const side = slot.dataset.storageSide;
+      const index = Number(slot.dataset.storageIndex);
+      if ((side !== "player" && side !== "chest") || !Number.isInteger(index)) return;
+      const snapshot = side === "player" ? this.inventory.getSnapshot() : chestInventory.getSnapshot();
+      const stack = snapshot.slots[index];
+      if (stack === null || stack === undefined) return;
+      state.selected = { side, index };
+      state.amount.value = String(stack.quantity);
+      render();
+    });
+    overlay.addEventListener("dragstart", (event) => {
+      if (!(event.target instanceof Element)) return;
+      const slot = event.target.closest<HTMLButtonElement>("[data-storage-side][data-storage-index]");
+      if (slot === null || event.dataTransfer === null) return;
+      const side = slot.dataset.storageSide;
+      const index = Number(slot.dataset.storageIndex);
+      if ((side !== "player" && side !== "chest") || !Number.isInteger(index)) return;
+      const snapshot = side === "player" ? this.inventory.getSnapshot() : chestInventory.getSnapshot();
+      if (snapshot.slots[index] == null) return;
+      event.dataTransfer.setData("application/x-mossvale-storage-slot", `${side}:${index}`);
+      event.dataTransfer.effectAllowed = "move";
+      state.selected = { side, index };
+    });
+    overlay.addEventListener("dragover", (event) => {
+      if (!(event.target instanceof Element) || event.target.closest("[data-storage-side][data-storage-index]") === null) return;
+      event.preventDefault();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "move";
+    });
+    overlay.addEventListener("drop", (event) => {
+      if (!(event.target instanceof Element)) return;
+      const slot = event.target.closest<HTMLButtonElement>("[data-storage-side][data-storage-index]");
+      if (slot === null || event.dataTransfer === null) return;
+      event.preventDefault();
+      const sourceRef = event.dataTransfer.getData("application/x-mossvale-storage-slot").split(":");
+      const [sourceSide, sourceIndexText] = sourceRef;
+      const destinationSide = slot.dataset.storageSide;
+      const sourceIndex = Number(sourceIndexText);
+      const destinationIndex = Number(slot.dataset.storageIndex);
+      if ((sourceSide !== "player" && sourceSide !== "chest") || destinationSide === undefined ||
+        !Number.isInteger(sourceIndex) || !Number.isInteger(destinationIndex)) return;
+      const sourceInventory = sourceSide === "player" ? this.inventory : chestInventory;
+      const destinationInventory = destinationSide === "player" ? this.inventory : chestInventory;
+      const dragged = sourceInventory.getSnapshot().slots[sourceIndex];
+      if (sourceSide !== destinationSide && dragged?.itemId === "storage_chest") {
+        state.status.textContent = "A filled chest can only be placed in the world or your house.";
+        return;
+      }
+      const result = sourceInventory.moveSlotTo(destinationInventory, sourceIndex, destinationIndex);
+      state.selected = null;
+      if (result.ok) {
+        this.gameAudio.playPickup();
+        state.status.textContent = result.action === "merge" && result.remainingQuantity > 0
+          ? `${result.movedQuantity} moved; the rest stayed in its slot.`
+          : "Item moved.";
+      } else {
+        state.status.textContent = result.reason === "full" ? "That slot cannot hold any more." : "That item could not be moved.";
+      }
+      render();
+    });
+    closeButton.focus();
+    render();
+  }
+
+  closeChestStorage(restoreFocus = true): void {
+    const state = this.chestStorageUi;
+    if (state === null) return;
+    this.chestStorageUi = null;
+    state.unsubscribePlayer();
+    state.unsubscribeChest();
+    state.overlay.remove();
+    this.canvas.inert = false;
+    state.onClose();
+    if (restoreFocus && this.canvas.isConnected) this.canvas.focus();
+  }
+
+  setEconomy(wallet: CurrencyWallet, onSave: () => void, hasEvent: (event: import("../systems/StoryChapter").ChapterEvent) => boolean): void {
+    this.walletUnsubscribe?.();
+    this.wallet = wallet;
+    this.onEconomySave = onSave;
+    this.hasStoryEvent = hasEvent;
+    this.walletUnsubscribe = wallet.subscribe(({ balance }) => {
+      this.currencyValue.textContent = String(balance);
+      this.shopBalance.textContent = `◈ ${balance} Bridge Marks`;
+      if (this.shopOpen) this.renderShop();
+    });
+  }
+
+  setClothingOwnership(
+    capeIds: readonly CapeId[],
+    appearanceIds: readonly PlayerAppearanceId[],
+    onPurchase: (offer: TailorOffer) => void,
+  ): void {
+    this.ownedCapeIds = new Set(capeIds);
+    this.ownedAppearanceIds = new Set([DEFAULT_APPEARANCE_ID, ...appearanceIds]);
+    this.onTailorPurchase = onPurchase;
+    if (this.characterCreatorOpen) {
+      this.renderCharacterAppearances();
+      this.renderCharacterCapes();
+    }
+    if (this.shopOpen && this.shopMode === "tailor") this.renderShop();
+  }
+
+  openShop(mode: "bram" | "tailor" = "bram"): void {
+    if (this.wallet === null) return;
+    this.closeWorkshop();
+    this.shopMode = mode;
+    this.shopEyebrow.textContent = mode === "tailor" ? "JESSIE'S COTTAGE" : "BRAM'S FORGE";
+    this.shopTitle.textContent = mode === "tailor" ? "Jessie's Tailor Shop" : "Smith's weapon rack";
+    this.shopIntro.textContent = mode === "tailor"
+      ? "Coats and capes stitched or dyed by Jessie. Each purchase is kept for your character, whether you wear it today or later."
+      : "Bram trades careful work for Bridge Marks and useful materials. Crafted weapons remain available at the workshop.";
+    this.shopOpen = true;
+    this.shopPanel.hidden = false;
+    this.shopPanel.setAttribute("aria-hidden", "false");
+    this.shopPanel.removeAttribute("inert");
+    this.renderShop();
+    this.shopCloseButton.focus();
+  }
+
+  private readonly closeShop = (): void => {
+    this.shopOpen = false;
+    this.shopPanel.hidden = true;
+    this.shopPanel.setAttribute("aria-hidden", "true");
+    this.shopPanel.setAttribute("inert", "");
+    this.canvas.focus();
+  };
 
   setNewGameHandler(onNewGame: () => void): void {
     this.onNewGame = onNewGame;
@@ -542,23 +1049,44 @@ export class GameHud {
 
   updateEnvironmentStatus = (snapshot: EnvironmentSnapshot): void => {
     this.worldClockPill.hidden =
-      this.introductionVisible || this.characterCreatorOpen;
+      this.introductionVisible || this.characterCreatorOpen || this.mainMenuOpen;
     const weatherLabel = snapshot.weather === "rain" ? " · Rain" : "";
     this.worldClockPill.textContent = `${snapshot.formattedTime}${weatherLabel}`;
   };
 
   updateCombatStatus = (snapshot: PlayerCombatSnapshot): void => {
+    const weaponChanged = this.equippedWeaponId !== snapshot.equippedWeaponId;
     this.equippedWeaponId = snapshot.equippedWeaponId;
     this.playerStatusBar.hidden =
-      this.introductionVisible || this.characterCreatorOpen;
+      this.introductionVisible || this.characterCreatorOpen || this.mainMenuOpen;
     const pct = Math.max(0, Math.min(100, (snapshot.hp / snapshot.maxHp) * 100));
     this.hpFill.style.width = `${pct}%`;
     this.hpText.textContent = `${snapshot.hp} / ${snapshot.maxHp}`;
-    this.equippedWeaponLabel.textContent = getWeaponDefinition(
-      snapshot.equippedWeaponId,
-    ).name;
-    this.renderInventory(this.inventory.getSnapshot());
+    const masteryRank = weaponMasteryRankForXp(snapshot.weaponMastery[snapshot.equippedWeaponId] ?? 0);
+    const weapon = getWeaponDefinition(snapshot.equippedWeaponId);
+    const masteryMark = masteryRank > 0 ? ` · M${["I", "II", "III", "IV"][masteryRank - 1]}` : "";
+    this.equippedWeaponLabel.textContent = `${weapon.name}${masteryMark}`;
+    this.equippedWeaponLabel.title = `G: ${weapon.ability.name} · ${Math.ceil(weapon.ability.cooldownMs / 1000)}s base recovery`;
+    if (weaponChanged || masteryRank !== this.equippedWeaponMasteryRank) {
+      this.equippedWeaponMasteryRank = masteryRank;
+      this.renderInventory(this.inventory.getSnapshot());
+    }
   };
+
+  setEquippedCape(capeId: CapeId | null): void {
+    this.equippedCapeId = capeId;
+    if (this.inventoryOpen) this.renderInventory(this.inventory.getSnapshot());
+  }
+
+  setEquippedTool(toolId: "explorer_pick" | null): void {
+    this.equippedToolId = toolId;
+    this.equippedToolLabel.hidden = toolId === null;
+    if (this.inventoryOpen) this.renderInventory(this.inventory.getSnapshot());
+  }
+
+  get isPickaxeEquipped(): boolean {
+    return this.equippedToolId === "explorer_pick";
+  }
 
   openWorkshop(mode: "workshop" | "field" | "barbecue" = "workshop"): void {
     this.workshopMode = mode;
@@ -618,13 +1146,13 @@ export class GameHud {
   setIntroductionVisible(visible: boolean): void {
     this.introductionVisible = visible;
     this.menuButton.hidden =
-      visible || this.characterCreatorOpen || !this.dialoguePanel.hidden;
+      visible || this.characterCreatorOpen || this.mainMenuOpen || !this.dialoguePanel.hidden;
     this.inventoryButton.hidden =
-      visible || this.characterCreatorOpen || !this.dialoguePanel.hidden;
-    this.playerStatusBar.hidden = visible || this.characterCreatorOpen;
-    this.worldClockPill.hidden = visible || this.characterCreatorOpen;
+      visible || this.characterCreatorOpen || this.mainMenuOpen || !this.dialoguePanel.hidden;
+    this.playerStatusBar.hidden = visible || this.characterCreatorOpen || this.mainMenuOpen;
+    this.worldClockPill.hidden = visible || this.characterCreatorOpen || this.mainMenuOpen;
     this.interactionPrompt.hidden = visible;
-    this.questTracker.hidden = visible || this.characterCreatorOpen;
+    this.questTracker.hidden = visible || this.characterCreatorOpen || this.mainMenuOpen;
   }
 
   private readonly toggleQuestTracker = (): void => {
@@ -653,7 +1181,7 @@ export class GameHud {
   }
 
   updateQuestTracker(snapshot: StoryChapterSnapshot): void {
-    this.questTracker.hidden = this.introductionVisible || this.characterCreatorOpen;
+    this.questTracker.hidden = this.introductionVisible || this.characterCreatorOpen || this.mainMenuOpen;
     this.questTitle.textContent = snapshot.title;
     this.questProgress.textContent = snapshot.complete
       ? `CHAPTER ${snapshot.chapterNumber} COMPLETE`
@@ -663,10 +1191,9 @@ export class GameHud {
       snapshot.nextChapterTeaser ??
       "Mossvale's folded mile is steady for now.";
 
-    const recentCompleted = snapshot.completedLog.slice(-2);
     this.questLog.replaceChildren();
-    if (recentCompleted.length > 0) {
-      for (const entry of recentCompleted) {
+    if (snapshot.completedLog.length > 0) {
+      for (const entry of snapshot.completedLog) {
         const li = document.createElement("li");
         li.textContent = `✓ ${entry}`;
         this.questLog.appendChild(li);
@@ -676,16 +1203,43 @@ export class GameHud {
       this.questLog.hidden = true;
     }
 
+    this.questSideStories.replaceChildren();
+    for (const quest of snapshot.sideQuests) {
+      const item = document.createElement("li");
+      item.className = `quest-journal-entry is-${quest.status}`;
+      const heading = document.createElement("strong");
+      heading.textContent = `${quest.title} · ${quest.status === "complete" ? "COMPLETE" : "ACTIVE"}`;
+      const detail = document.createElement("span");
+      detail.textContent = quest.objective;
+      item.append(heading, detail);
+      this.questSideStories.appendChild(item);
+    }
+    this.questSideSection.hidden = snapshot.sideQuests.length === 0;
+
+    this.questDiscoveries.replaceChildren();
+    for (const discovery of snapshot.discoveries) {
+      const item = document.createElement("li");
+      item.className = "quest-journal-entry";
+      const heading = document.createElement("strong");
+      heading.textContent = discovery.title;
+      const detail = document.createElement("span");
+      detail.textContent = discovery.note;
+      item.append(heading, detail);
+      this.questDiscoveries.appendChild(item);
+    }
+    this.questDiscoverySection.hidden = snapshot.discoveries.length === 0;
+
     const completedClues = snapshot.optionalObjectives.filter((o) => o.complete);
     const nextClue = snapshot.optionalObjectives.find((o) => !o.complete);
     if (snapshot.optionalObjectives.length === 0) {
       this.questOptional.hidden = true;
       this.questOptional.textContent = "";
     } else if (nextClue !== undefined) {
-      const prefix =
-        completedClues.length > 0
-          ? `Clues (${completedClues.length}/${snapshot.optionalObjectives.length}) · `
-          : "Field clue: ";
+      const prefix = nextClue.id.startsWith("side-")
+        ? "Side quest · "
+        : completedClues.length > 0
+        ? `Other leads (${completedClues.length}/${snapshot.optionalObjectives.length}) · `
+        : "Field lead · ";
       this.questOptional.textContent = `${prefix}${nextClue.description}`;
       this.questOptional.hidden = false;
     } else {
@@ -694,13 +1248,37 @@ export class GameHud {
     }
   }
 
+  showMainMenu(hasCharacter: boolean, handlers: MainMenuHandlers): void {
+    this.mainMenuHandlers = handlers;
+    this.mainMenuStartButton.textContent = hasCharacter ? "CONTINUE JOURNEY" : "START GAME";
+    this.mainMenuStatus.textContent = hasCharacter
+      ? "Your traveler and trail notes are ready."
+      : "Choose a name and travel coat before setting out.";
+    this.setMainMenuVisible(true);
+  }
+
+  closeMainMenu(): void {
+    this.returnToMainMenuAfterSettings = false;
+    this.setMainMenuVisible(false);
+  }
+
+  openMainMenuSettings(): void {
+    this.returnToMainMenuAfterSettings = true;
+    this.setMainMenuVisible(false);
+    this.setMenuOpen(true, false);
+  }
+
   showCharacterCreator(
     initialProfile: CharacterProfile | null,
     previewForAppearance: (
       appearanceId: PlayerAppearanceId,
+      capeId: CapeId | null,
     ) => HTMLCanvasElement,
     onAppearanceChange: (appearanceId: PlayerAppearanceId) => void,
-    onCharacterCreated: (profile: CharacterProfile) => void,
+    onCharacterCreated: (profile: CharacterProfile, capeId: CapeId | null) => void,
+    initialCapeId: CapeId | null = this.equippedCapeId,
+    onCapePreviewChange: (capeId: CapeId | null) => void = () => {},
+    onCancel: () => void = () => {},
   ): void {
     if (this.characterCreatorOpen) {
       throw new Error("Character creation is already open.");
@@ -708,13 +1286,30 @@ export class GameHud {
 
     this.setMenuOpen(false, false);
     this.setInventoryOpen(false, false);
+    this.setMainMenuVisible(false);
     this.previewForAppearance = previewForAppearance;
     this.onAppearanceChange = onAppearanceChange;
+    this.onCapePreviewChange = onCapePreviewChange;
     this.onCharacterCreated = onCharacterCreated;
+    this.onCharacterCancel = onCancel;
+    this.initialCharacterProfile = initialProfile;
+    this.initialCapeId = initialCapeId;
+    this.selectedCapeId = initialCapeId;
     this.characterName.value = initialProfile?.name ?? "";
+    this.characterCreatorTitle.textContent = initialProfile === null
+      ? "Who comes to Mossvale?"
+      : "Make this traveler yours";
+    this.characterCreatorDescription.textContent = initialProfile === null
+      ? "Choose a name and a travel coat. You can change your look before setting out."
+      : "Try a different travel coat or one of the capes in your pack, then save your look.";
+    this.characterFooterHint.textContent = initialProfile === null
+      ? "Your name and appearance are saved with this browser's Mossvale save."
+      : "Your existing progress stays safe while you change your look.";
+    this.characterSubmitButton.textContent = initialProfile === null ? "BEGIN EXPLORING" : "SAVE APPEARANCE";
     this.selectedAppearance =
       initialProfile?.appearanceId ?? DEFAULT_APPEARANCE_ID;
     this.renderCharacterAppearances();
+    this.renderCharacterCapes();
     this.selectAppearance(this.selectedAppearance);
     this.characterCreatorOpen = true;
     this.characterCreator.hidden = false;
@@ -725,6 +1320,8 @@ export class GameHud {
     this.menuButton.hidden = true;
     this.inventoryButton.hidden = true;
     this.canvas.inert = true;
+    if (this.previewAnimationTimer !== null) window.clearInterval(this.previewAnimationTimer);
+    this.previewAnimationTimer = window.setInterval(this.drawCharacterPreview, 90);
     this.characterName.focus();
   }
 
@@ -737,6 +1334,10 @@ export class GameHud {
     this.characterCreator.hidden = true;
     this.characterCreator.setAttribute("aria-hidden", "true");
     this.characterCreator.setAttribute("inert", "");
+    if (this.previewAnimationTimer !== null) {
+      window.clearInterval(this.previewAnimationTimer);
+      this.previewAnimationTimer = null;
+    }
     this.canvas.inert = false;
     this.menuButton.hidden = this.introductionVisible || !this.dialoguePanel.hidden;
     this.inventoryButton.hidden =
@@ -744,7 +1345,10 @@ export class GameHud {
     this.questTracker.hidden = this.introductionVisible;
     this.previewForAppearance = null;
     this.onAppearanceChange = null;
+    this.onCapePreviewChange = null;
     this.onCharacterCreated = null;
+    this.onCharacterCancel = null;
+    this.previewSource = null;
     this.canvas.focus();
   }
 
@@ -797,9 +1401,14 @@ export class GameHud {
   }
 
   destroy(): void {
+    if (this.previewAnimationTimer !== null) window.clearInterval(this.previewAnimationTimer);
+    this.closeChestStorage(false);
+    this.cancelInventoryDrag();
     this.unsubscribe();
     this.sfxUnsubscribe();
+    this.ambientUnsubscribe();
     this.inventoryUnsubscribe();
+    this.walletUnsubscribe?.();
     this.resizeObserver.disconnect();
     if (this.noticeTimer !== null) {
       window.clearTimeout(this.noticeTimer);
@@ -825,6 +1434,17 @@ export class GameHud {
       "click",
       this.handleInventoryItemClick,
     );
+    this.inventoryGrid.removeEventListener("dragstart", this.handleInventoryDragStart);
+    this.inventoryGrid.removeEventListener("dragover", this.handleInventoryDragOver);
+    this.inventoryGrid.removeEventListener("drop", this.handleInventoryDrop);
+    this.inventoryGrid.removeEventListener("dragend", this.handleInventoryDragEnd);
+    this.inventoryActionButton.removeEventListener("click", this.handleInventoryActionClick);
+    this.splitStackButton.removeEventListener("click", this.handleSplitStack);
+    this.discardStackButton.removeEventListener("click", this.handleDiscardStack);
+    this.workshopCloseButton.removeEventListener("click", this.closeWorkshop);
+    this.workshopRecipes.removeEventListener("click", this.handleWorkshopClick);
+    this.shopCloseButton.removeEventListener("click", this.closeShop);
+    this.shopOffers.removeEventListener("click", this.handleShopClick);
     this.enabledInput.removeEventListener("change", this.toggleMusic);
     this.soundEffectsEnabledInput.removeEventListener(
       "change",
@@ -836,6 +1456,8 @@ export class GameHud {
     this.dialogueNext.removeEventListener("click", this.advanceDialogue);
     this.dialogueClose.removeEventListener("click", this.closeDialogue);
     document.removeEventListener("pointerdown", this.handleOutsidePointerDown);
+    document.removeEventListener("dragover", this.handleInventoryDocumentDragOver);
+    document.removeEventListener("drop", this.handleInventoryDocumentDrop);
     document.removeEventListener("keydown", this.handleKeyDown);
     this.root.remove();
   }
@@ -879,7 +1501,8 @@ export class GameHud {
       itemButton === null ||
       !Number.isInteger(slotIndex) ||
       slotIndex < 0 ||
-      slotIndex >= snapshot.stacks.length
+      slotIndex >= snapshot.capacity ||
+      snapshot.slots[slotIndex] === null
     ) {
       return;
     }
@@ -888,6 +1511,196 @@ export class GameHud {
     this.renderInventory(snapshot);
     this.gameAudio.playUiConfirm();
   };
+
+  private readonly handleInventoryDragStart = (event: DragEvent): void => {
+    if (!(event.target instanceof Element)) return;
+    const itemButton = event.target.closest<HTMLButtonElement>(
+      "button[data-slot-index]",
+    );
+    const slotIndex = Number(itemButton?.dataset.slotIndex);
+    const stack = this.inventory.getSnapshot().slots[slotIndex];
+    if (
+      itemButton === null ||
+      !Number.isInteger(slotIndex) ||
+      slotIndex < 0 ||
+      stack === null ||
+      stack === undefined
+    ) {
+      event.preventDefault();
+      return;
+    }
+
+    this.draggingSlotIndex = slotIndex;
+    itemButton.classList.add("is-drag-source");
+    this.inventoryPanel.classList.add("is-dragging");
+    this.inventoryDiscardZone.hidden = false;
+    this.inventoryDiscardZone.setAttribute("aria-hidden", "false");
+    if (event.dataTransfer !== null) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", String(slotIndex));
+      event.dataTransfer.setDragImage(
+        itemButton,
+        Math.floor(itemButton.offsetWidth / 2),
+        Math.floor(itemButton.offsetHeight / 2),
+      );
+    }
+  };
+
+  private readonly handleInventoryDragOver = (event: DragEvent): void => {
+    if (this.draggingSlotIndex === null || !(event.target instanceof Element)) return;
+    const targetButton = event.target.closest<HTMLElement>("[data-slot-index]");
+    if (targetButton === null) return;
+    const targetIndex = Number(targetButton.dataset.slotIndex);
+    if (!Number.isInteger(targetIndex)) return;
+    event.preventDefault();
+    if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "move";
+
+    const source = this.inventory.getSnapshot().slots[this.draggingSlotIndex];
+    const destination = this.inventory.getSnapshot().slots[targetIndex];
+    const canDrop =
+      targetIndex !== this.draggingSlotIndex &&
+      source !== null &&
+      source !== undefined &&
+      (destination === null ||
+        destination === undefined ||
+        destination.itemId !== source.itemId ||
+        destination.quantity < getItemDefinition(source.itemId).maxStack);
+    this.clearInventoryDropTargets();
+    targetButton.classList.add(canDrop ? "is-drop-valid" : "is-drop-invalid");
+  };
+
+  private readonly handleInventoryDrop = (event: DragEvent): void => {
+    if (this.draggingSlotIndex === null || !(event.target instanceof Element)) return;
+    const targetButton = event.target.closest<HTMLElement>("[data-slot-index]");
+    if (targetButton === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const targetIndex = Number(targetButton.dataset.slotIndex);
+    if (!Number.isInteger(targetIndex)) return;
+    this.commitInventorySlotMove(this.draggingSlotIndex, targetIndex);
+  };
+
+  private readonly handleInventoryDocumentDragOver = (event: DragEvent): void => {
+    if (this.draggingSlotIndex === null) return;
+    event.preventDefault();
+    if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "move";
+    const target = event.target instanceof Node ? event.target : null;
+    const inventoryWindow = this.inventoryPanel.querySelector<HTMLElement>(
+      ".inventory-window",
+    );
+    const isDiscardTarget =
+      target !== null &&
+      (this.inventoryDiscardZone.contains(target) ||
+        (inventoryWindow !== null && !inventoryWindow.contains(target)));
+    this.inventoryDiscardZone.classList.toggle("is-drop-target", isDiscardTarget);
+  };
+
+  private readonly handleInventoryDocumentDrop = (event: DragEvent): void => {
+    if (this.draggingSlotIndex === null) return;
+    const target = event.target instanceof Node ? event.target : null;
+    const inventoryWindow = this.inventoryPanel.querySelector<HTMLElement>(
+      ".inventory-window",
+    );
+    if (
+      target === null ||
+      (inventoryWindow !== null && inventoryWindow.contains(target))
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const sourceIndex = this.draggingSlotIndex;
+    const stack = this.inventory.getSnapshot().slots[sourceIndex];
+    if (stack !== null && stack !== undefined) {
+      this.discardInventorySlot(sourceIndex, stack.quantity);
+    }
+    this.cancelInventoryDrag();
+  };
+
+  private readonly handleInventoryDragEnd = (): void => {
+    this.cancelInventoryDrag();
+  };
+
+  private commitInventorySlotMove(fromIndex: number, toIndex: number): void {
+    const result = this.inventory.moveSlot(fromIndex, toIndex);
+    this.cancelInventoryDrag();
+    if (!result.ok) {
+      const message = result.reason === "full"
+        ? "That stack has no room for more items."
+        : result.reason === "empty"
+          ? "That slot is empty."
+          : "Choose a different slot.";
+      this.showNotice(message);
+      return;
+    }
+
+    this.selectedStackIndex =
+      result.action === "merge" && result.remainingQuantity > 0
+        ? fromIndex
+        : toIndex;
+    this.renderInventory(this.inventory.getSnapshot());
+    this.onEconomySave?.();
+    this.gameAudio.playUiConfirm();
+    const message = result.action === "move"
+      ? "Moved item to the new slot."
+      : result.action === "swap"
+        ? "Swapped the two items."
+        : result.remainingQuantity > 0
+          ? `Merged ${result.movedQuantity}; ${result.remainingQuantity} remain in the original stack.`
+          : `Merged ${result.movedQuantity} items.`;
+    this.showNotice(message);
+  }
+
+  private discardInventorySlot(slotIndex: number, quantity: number): void {
+    const stack = this.inventory.getSnapshot().slots[slotIndex];
+    if (stack === null || stack === undefined) return;
+    if (stack.instanceId !== undefined) {
+      this.showNotice("Place this carried chest in your house or the world before moving it elsewhere.");
+      return;
+    }
+    const definition = ITEM_DEFINITIONS[stack.itemId];
+    if (
+      ("weaponId" in definition && definition.weaponId === this.equippedWeaponId) ||
+      ("capeId" in definition && definition.capeId === this.equippedCapeId)
+    ) {
+      this.showNotice("Unequip this equipment before discarding it.");
+      return;
+    }
+    const amount = Math.max(1, Math.min(stack.quantity, Math.floor(quantity)));
+    const warning =
+      definition.category === "weapon" ||
+      definition.category === "relic" ||
+      definition.category === "cosmetic" ||
+      stack.itemId === "creek_crystal"
+        ? " This is rare or equipment."
+        : "";
+    if (!window.confirm(`Discard ${amount} ${definition.name}?${warning} This cannot be undone.`)) {
+      return;
+    }
+    if (!this.inventory.removeFromSlot(slotIndex, amount).ok) {
+      this.showNotice("That stack changed before it could be discarded. Try again.");
+      return;
+    }
+    this.onEconomySave?.();
+    this.gameAudio.playUiConfirm();
+    this.showNotice(`Discarded ${amount} ${definition.name}.`);
+  }
+
+  private clearInventoryDropTargets(): void {
+    this.inventoryGrid
+      .querySelectorAll(".is-drop-valid, .is-drop-invalid, .is-drag-source")
+      .forEach((element) =>
+        element.classList.remove("is-drop-valid", "is-drop-invalid", "is-drag-source"),
+      );
+  }
+
+  private cancelInventoryDrag(): void {
+    this.draggingSlotIndex = null;
+    this.inventoryPanel.classList.remove("is-dragging");
+    this.inventoryDiscardZone.classList.remove("is-drop-target");
+    this.inventoryDiscardZone.hidden = true;
+    this.inventoryDiscardZone.setAttribute("aria-hidden", "true");
+    this.clearInventoryDropTargets();
+  }
 
   private readonly handleOutsidePointerDown = (event: PointerEvent): void => {
     if (!this.menuOpen || !(event.target instanceof Node)) {
@@ -904,6 +1717,27 @@ export class GameHud {
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (this.chestStorageUi !== null) {
+      event.stopPropagation();
+      if (event.key === "Escape" || event.key === "Tab") {
+        event.preventDefault();
+        this.closeChestStorage();
+      }
+      return;
+    }
+    if (event.key === "Escape" && this.chestPlacementActive && this.onCancelChestPlacement !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.onCancelChestPlacement();
+      return;
+    }
+    if (event.key === "Escape" && this.cookingExitHandler !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cookingExitHandler();
+      return;
+    }
+
     if (this.characterCreatorOpen) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -917,6 +1751,15 @@ export class GameHud {
         event.preventDefault();
         event.stopPropagation();
         this.closeWorkshop();
+      }
+      return;
+    }
+
+    if (this.shopOpen) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeShop();
       }
       return;
     }
@@ -998,6 +1841,10 @@ export class GameHud {
     }
   };
 
+  setCookingExitHandler(handler: (() => void) | null): void {
+    this.cookingExitHandler = handler;
+  }
+
   private keepInventoryFocusInside(event: KeyboardEvent): void {
     const focusable = Array.from(
       this.inventoryPanel.querySelectorAll<HTMLButtonElement>(
@@ -1039,6 +1886,11 @@ export class GameHud {
     this.gameAudio.playUiConfirm();
   };
 
+  private readonly toggleAmbient = (): void => {
+    this.gameAudio.unlockFromUserGesture();
+    this.gameAudio.setAmbientEnabled(this.ambientEnabledInput.checked);
+  };
+
   private readonly changeVolume = (): void => {
     this.soundtrack.unlockFromUserGesture();
     this.soundtrack.setVolume(Number(this.volumeInput.value));
@@ -1047,6 +1899,11 @@ export class GameHud {
   private readonly changeSfxVolume = (): void => {
     this.gameAudio.unlockFromUserGesture();
     this.gameAudio.setVolume(Number(this.sfxVolumeInput.value));
+  };
+
+  private readonly changeAmbientVolume = (): void => {
+    this.gameAudio.unlockFromUserGesture();
+    this.gameAudio.setAmbientVolume(Number(this.ambientVolumeInput.value));
   };
 
   private readonly selectPreviousTrack = (): void => {
@@ -1118,7 +1975,41 @@ export class GameHud {
       if (restoreFocus) {
         this.menuButton.focus();
       }
+      if (this.returnToMainMenuAfterSettings) {
+        this.returnToMainMenuAfterSettings = false;
+        this.setMainMenuVisible(true);
+      }
     }
+  }
+
+  private setMainMenuVisible(open: boolean): void {
+    this.mainMenuOpen = open;
+    this.mainMenu.hidden = !open;
+    this.mainMenu.setAttribute("aria-hidden", String(!open));
+    if (open) {
+      this.mainMenu.removeAttribute("inert");
+      this.setMenuOpen(false, false);
+      this.setInventoryOpen(false, false);
+      this.menuButton.hidden = true;
+      this.inventoryButton.hidden = true;
+      this.playerStatusBar.hidden = true;
+      this.worldClockPill.hidden = true;
+      this.questTracker.hidden = true;
+      this.interactionPrompt.hidden = true;
+      this.canvas.inert = true;
+      this.mainMenuStartButton.focus();
+      return;
+    }
+
+    this.mainMenu.setAttribute("inert", "");
+    this.canvas.inert = false;
+    const controlsHidden = this.introductionVisible || this.characterCreatorOpen || !this.dialoguePanel.hidden;
+    this.menuButton.hidden = controlsHidden;
+    this.inventoryButton.hidden = controlsHidden;
+    this.playerStatusBar.hidden = controlsHidden;
+    this.worldClockPill.hidden = controlsHidden;
+    this.questTracker.hidden = controlsHidden;
+    this.canvas.focus();
   }
 
   private setInventoryOpen(open: boolean, restoreFocus: boolean): void {
@@ -1133,6 +2024,8 @@ export class GameHud {
         this.root.contains(document.activeElement)
           ? document.activeElement
           : null;
+    } else {
+      this.cancelInventoryDrag();
     }
 
     this.inventoryOpen = open;
@@ -1177,24 +2070,28 @@ export class GameHud {
     this.inventorySummary.textContent =
       `${snapshot.occupiedSlots}/${snapshot.capacity} slots · ${snapshot.totalItems} items`;
 
+    const firstOccupiedIndex = snapshot.slots.findIndex((stack) => stack !== null);
     const selectedIndex =
       this.selectedStackIndex !== null &&
-      snapshot.stacks[this.selectedStackIndex] !== undefined
+      snapshot.slots[this.selectedStackIndex] !== null
         ? this.selectedStackIndex
-        : snapshot.stacks.length > 0
-          ? 0
+        : firstOccupiedIndex >= 0
+          ? firstOccupiedIndex
           : null;
     const selectedStack =
-      selectedIndex === null ? null : snapshot.stacks[selectedIndex] ?? null;
+      selectedIndex === null ? null : snapshot.slots[selectedIndex] ?? null;
     this.selectedStackIndex = selectedIndex;
 
     const fragment = document.createDocumentFragment();
     for (let index = 0; index < snapshot.capacity; index += 1) {
-      const stack = snapshot.stacks[index];
-      if (stack === undefined) {
-        const emptySlot = document.createElement("div");
+      const stack = snapshot.slots[index];
+      if (stack === null || stack === undefined) {
+        const emptySlot = document.createElement("button");
+        emptySlot.type = "button";
         emptySlot.className = "inventory-slot is-empty";
-        emptySlot.setAttribute("aria-hidden", "true");
+        emptySlot.dataset.slotIndex = String(index);
+        emptySlot.setAttribute("aria-label", `Empty slot ${index + 1}`);
+        emptySlot.setAttribute("aria-pressed", "false");
         fragment.append(emptySlot);
       } else {
         fragment.append(
@@ -1213,6 +2110,9 @@ export class GameHud {
       this.inventoryItemDescription.textContent =
         "Look for useful things along the paths and creek.";
       this.inventoryActionButton.hidden = true;
+      this.inventoryQuantity.disabled = true;
+      this.splitStackButton.disabled = true;
+      this.discardStackButton.disabled = true;
       return;
     }
 
@@ -1223,12 +2123,34 @@ export class GameHud {
     this.inventoryItemQuantity.textContent =
       `${catMeta.badge} ${catMeta.label.toUpperCase()}  ·  QTY ${selectedStack.quantity}`;
     this.inventoryItemDescription.textContent = definition.description;
+    this.inventoryQuantity.disabled = false;
+    this.inventoryQuantity.max = String(selectedStack.quantity);
+    if (Number(this.inventoryQuantity.value) > selectedStack.quantity) {
+      this.inventoryQuantity.value = String(selectedStack.quantity);
+    }
+    this.splitStackButton.disabled = selectedStack.quantity < 2 || snapshot.occupiedSlots >= snapshot.capacity;
+    const weaponEquipped = "weaponId" in definition && definition.weaponId === this.equippedWeaponId;
+    const capeEquipped = "capeId" in definition && definition.capeId === this.equippedCapeId;
+    const toolEquipped = selectedStack.itemId === "explorer_pick" && this.equippedToolId === "explorer_pick";
+    const equipped = weaponEquipped || capeEquipped || toolEquipped;
+    this.discardStackButton.disabled = equipped;
+    this.discardStackButton.textContent = equipped ? "Equipped" : "Discard";
 
     if ("weaponId" in definition && definition.weaponId !== undefined) {
       const isEquipped = definition.weaponId === this.equippedWeaponId;
       this.inventoryActionButton.hidden = false;
       this.inventoryActionButton.disabled = isEquipped;
       this.inventoryActionButton.textContent = isEquipped ? "EQUIPPED" : "EQUIP WEAPON";
+    } else if ("capeId" in definition && definition.capeId !== undefined) {
+      const isEquipped = definition.capeId === this.equippedCapeId;
+      this.inventoryActionButton.hidden = false;
+      this.inventoryActionButton.disabled = this.onEquipCape === null;
+      this.inventoryActionButton.textContent = isEquipped ? "UNEQUIP CAPE" : "EQUIP CAPE";
+    } else if (selectedStack.itemId === "explorer_pick") {
+      const isEquipped = this.equippedToolId === "explorer_pick";
+      this.inventoryActionButton.hidden = false;
+      this.inventoryActionButton.disabled = this.onEquipTool === null;
+      this.inventoryActionButton.textContent = isEquipped ? "UNEQUIP PICKAXE" : "EQUIP PICKAXE";
     } else if ("healAmount" in definition && definition.healAmount !== undefined) {
       this.inventoryActionButton.hidden = false;
       this.inventoryActionButton.disabled = false;
@@ -1237,11 +2159,17 @@ export class GameHud {
           ? "EAT FOOD"
           : selectedStack.itemId === "meadow_herb"
             ? "USE MINT"
-            : "USE SALVE";
+            : selectedStack.itemId === "small_health_potion"
+              ? "DRINK POTION"
+              : "USE SALVE";
     } else if (selectedStack.itemId === "portable_workbench") {
       this.inventoryActionButton.hidden = false;
       this.inventoryActionButton.disabled = false;
       this.inventoryActionButton.textContent = "OPEN WORKBENCH";
+    } else if (selectedStack.itemId === "storage_chest") {
+      this.inventoryActionButton.hidden = false;
+      this.inventoryActionButton.disabled = this.onPlaceStorageChest === null;
+      this.inventoryActionButton.textContent = "PLACE CHEST";
     } else {
       this.inventoryActionButton.hidden = true;
     }
@@ -1256,29 +2184,203 @@ export class GameHud {
     const stack =
       this.selectedStackIndex === null
         ? undefined
-        : snapshot.stacks[this.selectedStackIndex];
-    if (stack === undefined) {
+        : snapshot.slots[this.selectedStackIndex];
+    if (stack === undefined || stack === null) {
       return;
     }
 
     const definition = ITEM_DEFINITIONS[stack.itemId];
     if ("weaponId" in definition && definition.weaponId !== undefined) {
-      this.onEquipWeapon?.(definition.weaponId);
-      this.gameAudio.playUiConfirm();
+      this.equipWeapon(definition.weaponId);
+    } else if ("capeId" in definition && definition.capeId !== undefined) {
+      const nextCape = definition.capeId === this.equippedCapeId ? null : definition.capeId;
+      this.equippedCapeId = nextCape;
+      this.onEquipCape?.(nextCape);
+      this.gameAudio.playEquip();
+      this.onEconomySave?.();
+      this.showNotice(nextCape === null ? "Cape unequipped." : `${definition.name} equipped.`);
+      this.renderInventory(this.inventory.getSnapshot());
+    } else if (stack.itemId === "explorer_pick") {
+      const nextTool = this.equippedToolId === "explorer_pick" ? null : "explorer_pick";
+      this.setEquippedTool(nextTool);
+      this.onEquipTool?.(nextTool);
+      this.gameAudio.playEquip();
+      this.onEconomySave?.();
+      this.showNotice(nextTool === null
+        ? "Ironwood Pickaxe unequipped."
+        : "Ironwood Pickaxe equipped. Open a chest and choose Break chest with pickaxe to recover it.");
     } else if ("healAmount" in definition && definition.healAmount !== undefined) {
       if (
         stack.itemId === "herbal_salve" ||
         stack.itemId === "tavern_roast" ||
         stack.itemId === "spiced_skewer" ||
-        stack.itemId === "meadow_herb"
+        stack.itemId === "meadow_herb" ||
+        stack.itemId === "small_health_potion"
       ) {
         this.onUseSalve?.(stack.itemId);
       }
     } else if (stack.itemId === "portable_workbench") {
       this.gameAudio.playUiConfirm();
       this.openWorkshop("field");
+    } else if (stack.itemId === "storage_chest") {
+      if (this.onPlaceStorageChest === null || this.selectedStackIndex === null) return;
+      const slotIndex = this.selectedStackIndex;
+      this.setInventoryOpen(false, false);
+      this.onPlaceStorageChest(slotIndex);
     }
   };
+
+  private readonly handleSplitStack = (): void => {
+    const index = this.selectedStackIndex;
+    const stack = index === null ? undefined : this.inventory.getSnapshot().slots[index];
+    if (index === null || stack === undefined || stack === null) return;
+    const quantity = Math.floor(Number(this.inventoryQuantity.value));
+    const result = this.inventory.splitSlot(index, quantity);
+    if (!result.ok) {
+      this.showNotice(result.reason === "full" ? "Your pack has no free slot for a split stack." : "Choose an amount smaller than the stack.");
+      return;
+    }
+    this.gameAudio.playUiConfirm();
+    this.onEconomySave?.();
+    this.showNotice(`Moved ${quantity} ${getItemDefinition(stack.itemId).name} to a new slot.`);
+  };
+
+  private readonly handleDiscardStack = (): void => {
+    const index = this.selectedStackIndex;
+    const stack = index === null ? undefined : this.inventory.getSnapshot().slots[index];
+    if (index === null || stack === undefined || stack === null) return;
+    const quantity = Math.max(1, Math.min(stack.quantity, Math.floor(Number(this.inventoryQuantity.value) || 1)));
+    this.discardInventorySlot(index, quantity);
+  };
+
+  private readonly handleShopClick = (event: Event): void => {
+    if (!(event.target instanceof Element) || this.wallet === null) return;
+    const button = event.target.closest<HTMLButtonElement>("[data-buy-offer]");
+    const offerId = button?.dataset.buyOffer;
+    if (offerId === undefined) return;
+    if (this.shopMode === "tailor") {
+      const result = purchaseTailorOffer(offerId, this.wallet, this.ownedCapeIds, this.ownedAppearanceIds);
+      if (!result.ok) {
+        this.showNotice(result.reason === "funds" ? "Jessie says good cloth takes time. Save a few more Bridge Marks." : "That piece is already yours.");
+      } else {
+        if (result.offer.kind === "cape") this.ownedCapeIds.add(result.offer.capeId);
+        else this.ownedAppearanceIds.add(result.offer.appearanceId);
+        this.onTailorPurchase?.(result.offer);
+        this.onEconomySave?.();
+        this.showNotice(`${result.offer.kind === "cape" ? getItemDefinition(result.offer.itemId).name : PLAYER_APPEARANCES[result.offer.appearanceId].label + " Coat"} is yours. Jessie wraps it carefully.`);
+      }
+      this.renderShop();
+      return;
+    }
+    if (this.hasStoryEvent === null) return;
+    const result = purchaseOffer(offerId, this.wallet, this.inventory, this.hasStoryEvent, this.equippedWeaponId);
+    if (!result.ok) {
+      const messages = {
+        unknown_offer: "Bram cannot find that order.",
+        locked: "Bram is holding this design until the road is safer.",
+        owned: "You already own this weapon.",
+        funds: "You need more Bridge Marks.",
+        materials: "Bring Bram the listed materials first.",
+        inventory_full: "Make room in your pack before buying.",
+      };
+      this.showNotice(messages[result.reason]);
+      this.renderShop();
+      return;
+    }
+    const weaponId = getItemDefinition(result.offer.itemId).weaponId;
+    if (weaponId !== undefined) this.equipWeapon(weaponId);
+    this.onEconomySave?.();
+    this.showNotice(`${getItemDefinition(result.offer.itemId).name} purchased and equipped.`);
+    this.renderShop();
+  };
+
+  private renderShop(): void {
+    if (this.wallet === null) return;
+    const balance = this.wallet.getSnapshot().balance;
+    const fragment = document.createDocumentFragment();
+    if (this.shopMode === "tailor") {
+      for (const offer of JESSIE_TAILOR_OFFERS) {
+        const cape = offer.kind === "cape" ? CAPE_DEFINITIONS[offer.capeId] : null;
+        const owned = offer.kind === "cape" ? this.ownedCapeIds.has(offer.capeId) : this.ownedAppearanceIds.has(offer.appearanceId);
+        const card = document.createElement("article");
+        card.className = `shop-offer${owned ? " is-owned" : ""}`;
+        const icon = document.createElement("span");
+        if (offer.kind === "cape") this.applyItemIcon(icon, offer.itemId, "inventory-item-icon");
+        else {
+          icon.className = "character-appearance-swatch shop-offer-icon";
+          icon.style.setProperty("--appearance-hair", PLAYER_APPEARANCES[offer.appearanceId].swatch.hair);
+          icon.style.setProperty("--appearance-outfit", PLAYER_APPEARANCES[offer.appearanceId].swatch.outfit);
+          icon.style.setProperty("--appearance-trim", PLAYER_APPEARANCES[offer.appearanceId].swatch.trim);
+        }
+        icon.classList.add("shop-offer-icon");
+        const details = document.createElement("div"); details.className = "shop-offer-details";
+        const name = document.createElement("h3"); name.textContent = offer.kind === "cape" ? cape!.name : `${PLAYER_APPEARANCES[offer.appearanceId].label} Coat`;
+        const pitch = document.createElement("p"); pitch.textContent = offer.pitch;
+        const price = document.createElement("p"); price.className = "shop-offer-requirements"; price.textContent = `◈ ${offer.price} Bridge Marks`;
+        details.append(name, pitch, price);
+        const buy = document.createElement("button"); buy.type = "button"; buy.dataset.buyOffer = offer.id;
+        buy.textContent = owned ? "OWNED" : balance < offer.price ? "NEED MARKS" : "BUY";
+        buy.disabled = owned || balance < offer.price;
+        card.append(icon, details, buy); fragment.append(card);
+      }
+      this.shopOffers.replaceChildren(fragment);
+      return;
+    }
+    if (this.hasStoryEvent === null) return;
+    for (const offer of BRAM_SHOP_OFFERS) {
+      const definition = getItemDefinition(offer.itemId);
+      const weaponId = definition.weaponId;
+      if (weaponId === undefined) throw new Error(`Shop offer ${offer.id} has no weapon definition.`);
+      const weapon = getWeaponDefinition(weaponId);
+      const owned = this.inventory.getSnapshot().stacks.some((stack) => stack.itemId === offer.itemId);
+      const locked = offer.requiresEvent !== undefined && !this.hasStoryEvent(offer.requiresEvent);
+      const materialsReady = offer.materials.every((material) => getItemCount(this.inventory, material.itemId) >= material.quantity);
+      const card = document.createElement("article");
+      card.className = `shop-offer${locked ? " is-locked" : ""}`;
+      const icon = document.createElement("span");
+      this.applyItemIcon(icon, offer.itemId, "inventory-item-icon");
+      icon.classList.add("shop-offer-icon");
+      const details = document.createElement("div");
+      details.className = "shop-offer-details";
+      const name = document.createElement("h3");
+      name.textContent = definition.name;
+      const stats = document.createElement("div");
+      stats.className = "shop-offer-stats";
+      const weaponStats = [
+        { label: "DAMAGE", value: String(weapon.damage), detail: "Damage per basic hit." },
+        { label: "POWER", value: String(Math.round(weapon.knockback * weapon.stagger)), detail: "Impact force applied on a hit." },
+        { label: "REACH", value: String(weapon.range), detail: "Basic attack range in world units." },
+      ];
+      for (const stat of weaponStats) {
+        const cell = document.createElement("span");
+        cell.className = "shop-offer-stat";
+        cell.title = stat.detail;
+        const label = document.createElement("small");
+        label.textContent = stat.label;
+        const value = document.createElement("strong");
+        value.textContent = stat.value;
+        cell.append(label, value);
+        stats.append(cell);
+      }
+      const skill = document.createElement("p");
+      skill.className = "shop-offer-skill";
+      skill.textContent = `G · ${weapon.ability.name} · ${weapon.ability.damage} skill damage · ${Math.ceil(weapon.ability.cooldownMs / 1000)}s recovery`;
+      const pitch = document.createElement("p");
+      pitch.textContent = offer.pitch;
+      const requirements = document.createElement("p");
+      requirements.className = "shop-offer-requirements";
+      requirements.textContent = `◈ ${offer.price} Bridge Marks · ${offer.materials.map((entry) => `${entry.quantity} ${getItemDefinition(entry.itemId).name}`).join(" + ")}${locked ? " · Story locked" : ""}`;
+      details.append(name, stats, skill, pitch, requirements);
+      const buy = document.createElement("button");
+      buy.type = "button";
+      buy.dataset.buyOffer = offer.id;
+      buy.textContent = owned ? "OWNED" : locked ? "LOCKED" : balance < offer.price ? "NEED MARKS" : !materialsReady ? "NEED MATERIALS" : "BUY & EQUIP";
+      buy.disabled = owned || locked || balance < offer.price || !materialsReady;
+      card.append(icon, details, buy);
+      fragment.append(card);
+    }
+    this.shopOffers.replaceChildren(fragment);
+  }
 
   private readonly handleWorkshopClick = (event: Event): void => {
     if (!(event.target instanceof Element)) {
@@ -1291,29 +2393,40 @@ export class GameHud {
       return;
     }
 
-    const result = craftRecipe(this.inventory, recipeId);
+    const result = craftRecipe(this.inventory, recipeId, this.hasStoryEvent ?? undefined);
     if (!result.ok) {
       this.showNotice(
         result.reason === "inventory_full"
           ? "Make room in your pack before crafting."
-          : "Missing ingredients for this recipe.",
+          : result.reason === "locked"
+            ? "Bram has not shown you that recipe yet."
+            : "Missing ingredients for this recipe.",
       );
       return;
     }
 
     const craftedDef = ITEM_DEFINITIONS[result.recipe.resultItemId];
-    this.gameAudio.playUiConfirm();
+    this.gameAudio.playCraftSuccess();
     this.showNotice(`Crafted ${craftedDef.name}!`);
     if ("weaponId" in craftedDef && craftedDef.weaponId !== undefined) {
-      this.onEquipWeapon?.(craftedDef.weaponId);
+      this.equipWeapon(craftedDef.weaponId);
     }
     this.onCraftItem?.(result.recipe.resultItemId);
     this.renderWorkshop();
   };
 
+  private equipWeapon(weaponId: WeaponId): void {
+    if (weaponId === this.equippedWeaponId) return;
+    this.onEquipWeapon?.(weaponId);
+    this.gameAudio.playEquip();
+  }
+
   private renderWorkshop(): void {
     const fragment = document.createDocumentFragment();
     const visibleRecipes = WORKSHOP_RECIPES.filter((recipe) => {
+      if (recipe.requiresEvent !== undefined && !this.hasStoryEvent?.(recipe.requiresEvent)) {
+        return false;
+      }
       if (this.workshopMode === "field") {
         return recipe.fieldCraftable === true;
       }
@@ -1393,7 +2506,7 @@ export class GameHud {
 
   private renderCharacterAppearances(): void {
     const fragment = document.createDocumentFragment();
-    PLAYER_APPEARANCE_IDS.forEach((appearanceId) => {
+    PLAYER_APPEARANCE_IDS.filter((id) => this.ownedAppearanceIds.has(id)).forEach((appearanceId) => {
       const appearance = PLAYER_APPEARANCES[appearanceId];
       const button = document.createElement("button");
       button.type = "button";
@@ -1453,26 +2566,99 @@ export class GameHud {
     this.characterAppearanceDescription.textContent =
       PLAYER_APPEARANCES[appearanceId].description;
 
-    const previewSource = this.previewForAppearance?.(appearanceId);
-    if (previewSource !== undefined) {
-      this.characterPreviewContext.imageSmoothingEnabled = false;
-      this.characterPreviewContext.clearRect(
-        0,
-        0,
-        this.characterPreview.width,
-        this.characterPreview.height,
-      );
-      this.characterPreviewContext.drawImage(
-        previewSource,
-        0,
-        0,
-        this.characterPreview.width,
-        this.characterPreview.height,
-      );
-    }
-
+    this.previewSource = this.previewForAppearance?.(appearanceId, this.selectedCapeId) ?? null;
+    this.previewStartedAt = performance.now();
+    this.drawCharacterPreview();
     this.onAppearanceChange?.(appearanceId);
   }
+
+  private readonly selectCharacterCape = (event: MouseEvent): void => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>("[data-cape-id]");
+    if (button === null) return;
+    const rawCapeId = button.dataset.capeId;
+    const capeId = rawCapeId === "" ? null : rawCapeId as CapeId;
+    if (capeId !== null && !Object.prototype.hasOwnProperty.call(CAPE_DEFINITIONS, capeId)) return;
+    const ownedCapeIds = this.getOwnedCapeIds();
+    if (capeId !== null && !ownedCapeIds.has(capeId)) return;
+    this.selectedCapeId = capeId;
+    this.characterCapes.querySelectorAll<HTMLButtonElement>("[data-cape-id]").forEach((option) => {
+      option.setAttribute("aria-pressed", String(option.dataset.capeId === (capeId ?? "")));
+    });
+    this.characterCapeDescription.textContent = capeId === null
+      ? "A clear, familiar travel coat."
+      : `${CAPE_DEFINITIONS[capeId].name} · animated pack artwork`;
+    this.previewSource = this.previewForAppearance?.(this.selectedAppearance, capeId) ?? null;
+    this.previewStartedAt = performance.now();
+    this.drawCharacterPreview();
+    this.onCapePreviewChange?.(capeId);
+  };
+
+  private getOwnedCapeIds(): Set<CapeId> {
+    const owned = new Set(this.ownedCapeIds);
+    this.inventory.getSnapshot().slots.forEach((stack) => {
+      if (stack === null) return;
+      const definition = ITEM_DEFINITIONS[stack.itemId];
+      if ("capeId" in definition && definition.capeId !== undefined) owned.add(definition.capeId);
+    });
+    return owned;
+  }
+
+  private renderCharacterCapes(): void {
+    const ownedCapeIds = this.getOwnedCapeIds();
+    if (this.selectedCapeId !== null && !ownedCapeIds.has(this.selectedCapeId)) {
+      this.selectedCapeId = null;
+    }
+    const options: Array<{ id: CapeId | null; label: string }> = [
+      { id: null, label: "No cape" },
+      ...Array.from(ownedCapeIds, (id) => ({ id, label: CAPE_DEFINITIONS[id].name })),
+    ];
+    this.characterCapes.replaceChildren();
+    for (const option of options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "character-cape-choice";
+      button.dataset.capeId = option.id ?? "";
+      button.setAttribute("aria-pressed", String(option.id === this.selectedCapeId));
+      button.textContent = option.label;
+      this.characterCapes.append(button);
+    }
+    this.characterCapeDescription.textContent = this.selectedCapeId === null
+      ? "A clear, familiar travel coat."
+      : `${CAPE_DEFINITIONS[this.selectedCapeId].name} · animated pack artwork`;
+  }
+
+  private readonly drawCharacterPreview = (): void => {
+    const source = this.previewSource;
+    if (source === null) return;
+    const elapsed = Math.max(0, performance.now() - this.previewStartedAt);
+    let frame = 0;
+    if (this.selectedCapeId !== null) {
+      const durations = CAPE_DEFINITIONS[this.selectedCapeId].frameDurationsMs;
+      const cycle = durations.reduce((sum, duration) => sum + duration, 0);
+      let inCycle = elapsed % cycle;
+      while (frame < durations.length - 1 && inCycle >= (durations[frame] ?? 130)) {
+        inCycle -= durations[frame] ?? 130;
+        frame += 1;
+      }
+    } else {
+      frame = Math.floor(elapsed / 360) % 4;
+    }
+    frame = Math.min(frame, Math.floor(source.width / 64) - 1);
+    this.characterPreviewContext.imageSmoothingEnabled = false;
+    this.characterPreviewContext.clearRect(0, 0, this.characterPreview.width, this.characterPreview.height);
+    this.characterPreviewContext.drawImage(source, frame * 64, 0, 64, 64, 0, 0, this.characterPreview.width, this.characterPreview.height);
+  };
+
+  private readonly cancelCharacterCreator = (): void => {
+    if (this.initialCharacterProfile !== null) {
+      this.onAppearanceChange?.(this.initialCharacterProfile.appearanceId);
+    }
+    this.onCapePreviewChange?.(this.initialCapeId);
+    const onCancel = this.onCharacterCancel;
+    this.closeCharacterCreator();
+    onCancel?.();
+  };
 
   private readonly submitCharacterProfile = (event: SubmitEvent): void => {
     event.preventDefault();
@@ -1488,6 +2674,7 @@ export class GameHud {
     this.characterError.hidden = true;
     this.onCharacterCreated?.(
       createCharacterProfile(name, this.selectedAppearance),
+      this.selectedCapeId,
     );
   };
 
@@ -1504,10 +2691,18 @@ export class GameHud {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "inventory-slot";
+    button.draggable = true;
     button.dataset.slotIndex = String(slotIndex);
+    button.dataset.category = definition.category;
+    const isEquipped =
+      ("weaponId" in definition && definition.weaponId === this.equippedWeaponId) ||
+      ("capeId" in definition && definition.capeId === this.equippedCapeId);
+    if (isEquipped) button.classList.add("is-equipped");
+    const itemTooltip = `${definition.name} · quantity ${stack.quantity}${isEquipped ? " · equipped" : ""}`;
+    button.title = itemTooltip;
     button.setAttribute(
       "aria-label",
-      `${definition.name}, quantity ${stack.quantity}`,
+      `${definition.name}, quantity ${stack.quantity}${isEquipped ? ", equipped" : ""}`,
     );
     button.setAttribute(
       "aria-pressed",
@@ -1527,7 +2722,53 @@ export class GameHud {
     quantity.textContent = String(stack.quantity);
 
     button.append(icon, label, quantity);
+    if (isEquipped) {
+      const equippedBadge = document.createElement("span");
+      equippedBadge.className = "inventory-slot-equipped";
+      equippedBadge.textContent = "E";
+      equippedBadge.setAttribute("aria-hidden", "true");
+      button.append(equippedBadge);
+    }
     return button;
+  }
+
+  private renderStorageGrid(
+    grid: HTMLElement,
+    snapshot: InventorySnapshot,
+    side: "player" | "chest",
+    state: ChestStorageUiState,
+  ): void {
+    const fragment = document.createDocumentFragment();
+    for (let index = 0; index < snapshot.capacity; index += 1) {
+      const stack = snapshot.slots[index];
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "inventory-slot";
+      button.dataset.storageSide = side;
+      button.dataset.storageIndex = String(index);
+      button.draggable = stack !== null && stack !== undefined;
+      if (stack === null || stack === undefined) {
+        button.classList.add("is-empty");
+        button.setAttribute("aria-label", `Empty slot ${index + 1}`);
+      } else {
+        const definition = ITEM_DEFINITIONS[stack.itemId];
+        button.setAttribute("aria-pressed", String(state.selected?.side === side && state.selected.index === index));
+        button.setAttribute("aria-label", `${definition.name}, quantity ${stack.quantity}`);
+        button.title = `${definition.name} · ${stack.quantity}`;
+        const icon = document.createElement("span");
+        this.applyItemIcon(icon, stack.itemId, "inventory-item-icon");
+        icon.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.className = "inventory-slot-name";
+        label.textContent = definition.name;
+        const quantity = document.createElement("span");
+        quantity.className = "inventory-slot-quantity";
+        quantity.textContent = String(stack.quantity);
+        button.append(icon, label, quantity);
+      }
+      fragment.append(button);
+    }
+    grid.replaceChildren(fragment);
   }
 
   private applyItemIcon(
@@ -1538,9 +2779,10 @@ export class GameHud {
     const def = ITEM_DEFINITIONS[itemId];
     const url = getItemIconUrl(itemId);
     if (url !== null) {
-      target.className = `${baseClass} has-sprite-icon`;
+      target.className = `${baseClass} has-sprite-icon${itemId === "small_health_potion" ? " animated-icon-crop" : ""}`;
       const img = document.createElement("img");
       img.className = "item-sprite-img";
+      if (itemId === "small_health_potion") img.classList.add("item-sprite-img--small-health-potion");
       img.src = url;
       img.alt = "";
       target.replaceChildren(img);
@@ -1590,6 +2832,14 @@ export class GameHud {
     this.soundEffectsEnabledInput.checked = snapshot.enabled;
     this.sfxVolumeInput.value = String(snapshot.volume);
     this.sfxVolumeValue.textContent = `${Math.round(snapshot.volume * 100)}%`;
+  };
+
+  private readonly updateAmbientControls = (
+    snapshot: ReturnType<GameAudioController["getAmbientSnapshot"]>,
+  ): void => {
+    this.ambientEnabledInput.checked = snapshot.enabled;
+    this.ambientVolumeInput.value = String(snapshot.volume);
+    this.ambientVolumeValue.textContent = `${Math.round(snapshot.volume * 100)}%`;
   };
 
   private readonly positionOverlay = (): void => {

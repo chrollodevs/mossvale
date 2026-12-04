@@ -12,17 +12,22 @@ import { BridgeKeeper } from "../entities/BridgeKeeper";
 import { EnemyEntity } from "../entities/EnemyEntity";
 import { StoryNpc } from "../entities/StoryNpc";
 import { TemporaryExplorer } from "../entities/TemporaryExplorer";
+import type { CapeId } from "../systems/CosmeticDefinitions";
 import {
   CHARACTER_PROFILE_STORAGE_KEY,
   DEFAULT_APPEARANCE_ID,
   loadCharacterProfile,
   saveCharacterProfile,
+  isPlayerAppearanceId,
   type CharacterProfile,
   type PlayerAppearanceId,
 } from "../systems/CharacterProfile";
 import { CombatController } from "../systems/CombatController";
+import { CharacterChatter, type ChatterSpeaker } from "../systems/CharacterChatter";
 import { PlayerCombatState } from "../systems/CombatMath";
+import { CurrencyWallet } from "../systems/EconomySystem";
 import { GatheringSystem } from "../systems/GatheringSystem";
+import { FootstepEffects } from "../systems/FootstepEffects";
 import { Inventory } from "../systems/Inventory";
 import { getItemDefinition } from "../systems/ItemDefinitions";
 import { InteractionSystem } from "../systems/InteractionSystem";
@@ -44,8 +49,11 @@ import {
 } from "../systems/StoryDialogue";
 import { WorldEnvironmentSystem } from "../systems/WorldEnvironmentSystem";
 import { GameHud } from "../ui/GameHud";
+import { MerebridgeWardScene } from "./MerebridgeWardScene";
+import { LowharborScene, MOSSVALE_COASTAL_STOP } from "./LowharborScene";
 import { registerItemIcons } from "../ui/ItemIconRegistry";
 import { PlayerMovement } from "../systems/PlayerMovement";
+import { MAX_PLACED_STORAGE_CHESTS, STORAGE_CHEST_CAPACITY, type StoredChestData } from "../systems/StorageChest";
 import { WeatherOverlay } from "../world/WeatherOverlay";
 import {
   createMossvaleWorld,
@@ -62,8 +70,27 @@ import {
 import { createPixelTexture } from "../world/pixelArt";
 import { HouseInteriorScene } from "./HouseInteriorScene";
 import { WhisperingHollowScene } from "./WhisperingHollowScene";
+import { CopperLadleCookOff, copperLadleStations } from "./CopperLadleCookOff";
+import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
+import { MultiplayerPanel } from "../ui/MultiplayerPanel";
 
 const MOSSVALE_TRACKS = createMossvaleTracks(import.meta.env.BASE_URL);
+
+interface RuntimeStorageChest extends StoredChestData {
+  readonly inventory: Inventory;
+  readonly sprite: Phaser.GameObjects.Image;
+  readonly blocker: Phaser.GameObjects.Rectangle;
+  readonly interaction: import("../systems/InteractionSystem").InteractionTarget;
+}
+
+interface ChestPlacementPreview {
+  readonly slotIndex: number;
+  readonly sprite: Phaser.GameObjects.Image;
+  readonly marker: Phaser.GameObjects.Rectangle;
+  x: number;
+  y: number;
+  valid: boolean;
+}
 
 export class FoundationScene extends Phaser.Scene {
   private static locationIntroductionShown = false;
@@ -72,15 +99,19 @@ export class FoundationScene extends Phaser.Scene {
   private interactions!: InteractionSystem;
   private gathering!: GatheringSystem;
   private inventory!: Inventory;
+  private wallet!: CurrencyWallet;
   private combatState!: PlayerCombatState;
   private combat!: CombatController;
   private environment!: WorldEnvironmentSystem;
   private weatherOverlay!: WeatherOverlay;
   private enemies: EnemyEntity[] = [];
   private ambientNpcs: AmbientNpc[] = [];
+  private chatter!: CharacterChatter;
+  private footstepEffects!: FootstepEffects;
   private combatUnsubscribe: (() => void) | null = null;
   private envUnsubscribe: (() => void) | null = null;
   private inventoryUnsubscribe: (() => void) | null = null;
+  private walletUnsubscribe: (() => void) | null = null;
   private autosaveTimer: Phaser.Time.TimerEvent | null = null;
   private waystoneInspected = false;
   private seamWedged = false;
@@ -88,6 +119,7 @@ export class FoundationScene extends Phaser.Scene {
   private currentRegion: RegionId = "mossvale";
   private readonly openedCaches = new Set<string>();
   private houseFurniture: PlacedFurnitureItem[] = [];
+  private houseStorageChests: StoredChestData[] = [];
   private unlockedFurniture: FurnitureId[] = [
     "oak_table",
     "potted_fern",
@@ -98,7 +130,27 @@ export class FoundationScene extends Phaser.Scene {
   private soundtrack!: SoundtrackController;
   private hud!: GameHud;
   private player!: TemporaryExplorer;
+  private equippedCapeId: CapeId | null = null;
+  private ownedCapeIds: CapeId[] = [];
+  private ownedAppearanceIds: PlayerAppearanceId[] = [DEFAULT_APPEARANCE_ID];
+  private equippedToolId: "explorer_pick" | null = null;
+  private copperLadle!: CopperLadleCookOff;
+  private multiplayer!: MultiplayerSession;
+  private multiplayerPanel!: MultiplayerPanel;
+  private readonly remotePlayers = new Map<string, {
+    readonly sprite: TemporaryExplorer;
+    readonly label: Phaser.GameObjects.Text;
+    snapshot: ConnectedPlayer["state"];
+    stepTimerMs: number;
+  }>();
+  private readonly storageChests: RuntimeStorageChest[] = [];
+  private portableStorageChests: StoredChestData[] = [];
+  private chestPlacementPreview: ChestPlacementPreview | null = null;
+  private networkSpawnSession: string | null = null;
+  private networkPlayerDead = false;
   private playerNameplate!: CharacterNameplate;
+  private lowharborVisitor!: StoryNpc;
+  private readonly lowharborEntrance = { x: MOSSVALE_COASTAL_STOP.x + 68, y: MOSSVALE_COASTAL_STOP.y + 6 };
   private bridgeKeeper!: BridgeKeeper;
   private noura!: StoryNpc;
   private pella!: StoryNpc;
@@ -123,6 +175,9 @@ export class FoundationScene extends Phaser.Scene {
     const assetsRoot = `${import.meta.env.BASE_URL}assets/third-party/pixel-crawler/`;
     queueExplorerSpriteSheets(this);
     queuePackAssets(this);
+    this.load.image("storage-chest-closed", `${import.meta.env.BASE_URL}assets/items/storage-chest/chest-closed.png`);
+    this.load.image("storage-chest-open", `${import.meta.env.BASE_URL}assets/items/storage-chest/chest-open.png`);
+    this.load.image("lowharbor-public-bus", `${import.meta.env.BASE_URL}assets/regions/lowharbor/public-bus.png`);
     this.load.spritesheet(
       "noura-idle-sheet",
       `${assetsRoot}characters/peasant-a-idle.png`,
@@ -137,13 +192,20 @@ export class FoundationScene extends Phaser.Scene {
 
   create(): void {
     const saved = loadSaveGame(window.localStorage);
+    this.houseStorageChests = [];
+    this.wallet = new CurrencyWallet(saved?.coins ?? 0, saved?.claimedRewardIds ?? []);
     this.profile = saved?.profile ?? loadCharacterProfile(window.sessionStorage);
     this.storyChapter = new StoryChapter();
     if (saved !== null) {
+      this.equippedCapeId = saved.equippedCapeId ?? null;
+      this.ownedCapeIds = [...(saved.ownedCapeIds ?? [])];
+      this.ownedAppearanceIds = [...new Set([DEFAULT_APPEARANCE_ID, ...(saved.ownedAppearanceIds ?? []), saved.profile.appearanceId])];
       this.storyChapter.restoreEvents(saved.storyEvents);
       this.waystoneInspected = saved.waystoneInspected;
       saved.openedCaches.forEach((id) => this.openedCaches.add(id));
       this.houseFurniture = [...saved.houseFurniture];
+      this.houseStorageChests = (saved.storageChests ?? []).filter((chest) => chest.location === "house");
+      this.portableStorageChests = (saved.storageChests ?? []).filter((chest) => chest.location === "carried");
       this.unlockedFurniture = [...saved.unlockedFurniture];
       this.currentRegion = saved.currentRegion;
     }
@@ -172,17 +234,24 @@ export class FoundationScene extends Phaser.Scene {
     });
 
     this.inventory = new Inventory();
-    if (saved !== null && saved.inventoryStacks.length > 0) {
-      saved.inventoryStacks.forEach((stack) => {
-        this.inventory.add(stack.itemId, stack.quantity);
-      });
+    if (
+      saved !== null &&
+      (saved.inventorySlots?.some((slot) => slot !== null) ??
+        saved.inventoryStacks.length > 0)
+    ) {
+      this.inventory.restore(saved.inventorySlots ?? saved.inventoryStacks);
     } else {
       this.inventory.add("ashwood_staff", 1);
     }
+    this.equippedToolId = saved?.equippedToolId === "explorer_pick" &&
+      this.inventory.getSnapshot().slots.some((slot) => slot?.itemId === "explorer_pick")
+      ? "explorer_pick"
+      : null;
 
     this.combatState = new PlayerCombatState(saved?.maxHp ?? 100);
     if (saved !== null) {
       this.combatState.equipWeapon(saved.equippedWeaponId);
+      this.combatState.restoreWeaponMastery(saved.weaponMastery);
       const missingHp = this.combatState.maxHp - saved.hp;
       if (missingHp > 0) {
         this.combatState.takeDamage(missingHp, -10_000, 0);
@@ -192,12 +261,24 @@ export class FoundationScene extends Phaser.Scene {
     this.environment = new WorldEnvironmentSystem(saved?.timeMinutes ?? 510);
     this.weatherOverlay = new WeatherOverlay(this);
     this.environmentMotion = world.motion;
-    const spawnPos = saved?.playerPosition ?? { x: 600, y: 510 };
+    const resumingOuterRegion = this.currentRegion === "whispering_hollow" || this.currentRegion === "echoing_depths";
+    const spawnPos = resumingOuterRegion ? { x: 2490, y: 380 } : saved?.playerPosition ?? { x: 600, y: 510 };
     this.player = new TemporaryExplorer(
       this,
       spawnPos.x,
       spawnPos.y,
       this.profile?.appearanceId ?? DEFAULT_APPEARANCE_ID,
+    );
+    this.player.setEquipment(saved?.equippedWeaponId ?? "ashwood_staff", this.equippedCapeId);
+    this.copperLadle = new CopperLadleCookOff(
+      this,
+      this.player,
+      (combo) => this.gameAudio.playCookCombo(combo),
+      (mistakes) => this.gameAudio.playCookMistake(mistakes),
+      (excellent) => this.gameAudio.playCookServe(excellent),
+      (message) => this.hud.showNotice(message),
+      (handler) => this.hud.setCookingExitHandler(handler),
+      () => this.multiplayer?.releaseCopperStation(),
     );
     this.player.setVisible(this.profile !== null);
     this.playerNameplate = new CharacterNameplate(
@@ -206,6 +287,37 @@ export class FoundationScene extends Phaser.Scene {
       this.profile?.name ?? "Traveler",
     );
     this.playerNameplate.setVisible(this.profile !== null);
+    this.add.image(
+      MOSSVALE_COASTAL_STOP.x,
+      MOSSVALE_COASTAL_STOP.y - 1,
+      "explorer-shadow",
+    ).setOrigin(0.5).setScale(6.2, 0.66).setDepth(MOSSVALE_COASTAL_STOP.y - 1).setAlpha(0.5);
+    this.add.image(
+      MOSSVALE_COASTAL_STOP.x,
+      MOSSVALE_COASTAL_STOP.y,
+      "lowharbor-public-bus",
+    ).setOrigin(0.5, 76 / 106).setScale(1.4).setDepth(MOSSVALE_COASTAL_STOP.y);
+    const busBlocker = this.add.rectangle(
+      MOSSVALE_COASTAL_STOP.x,
+      MOSSVALE_COASTAL_STOP.y - 12,
+      76,
+      28,
+      0,
+      0,
+    ).setVisible(false);
+    this.physics.add.existing(busBlocker, true);
+    world.blockers.add(busBlocker);
+    this.lowharborVisitor = new StoryNpc(this, {
+      x: this.lowharborEntrance.x,
+      y: this.lowharborEntrance.y,
+      name: "Mara",
+      textureKey: "pella-idle-sheet",
+      animationKey: "lowharbor-mossvale-mara-idle",
+      frameCount: 4,
+    });
+    this.lowharborVisitor.setPresentationVisible(this.profile !== null);
+    this.physics.add.collider(this.player, this.lowharborVisitor);
+    this.footstepEffects = new FootstepEffects(this);
     this.bridgeKeeper = new BridgeKeeper(
       this,
       world.bridgeKeeperPos.x,
@@ -226,6 +338,10 @@ export class FoundationScene extends Phaser.Scene {
       textureKey: "pella-idle-sheet",
       animationKey: "pella-idle",
       frameCount: 4,
+      walkTextureKey: "tavern-a-walk",
+      walkAnimationKey: "pella-walk",
+      walkFrameCount: 6,
+      walkFrameRate: 8,
       nightPosition: { x: 1020, y: 1358 },
     });
     this.moments = new MossvaleMoments(this, this.player, this.gameAudio, {
@@ -276,6 +392,21 @@ export class FoundationScene extends Phaser.Scene {
       this.gameAudio,
       this.inventory,
     );
+    this.multiplayer = new MultiplayerSession(
+      (players, ownSessionId) => this.updateMultiplayerPlayers(players, ownSessionId),
+      (message) => {
+        this.multiplayerPanel?.setDisconnected(message);
+        this.hud.showNotice(message);
+      },
+    );
+    this.multiplayerPanel = new MultiplayerPanel(host, this.profile, {
+      create: (name, appearanceId) => this.multiplayer.create(name, appearanceId, this.multiplayerJoinOptions()),
+      join: (roomId, name, appearanceId) => this.multiplayer.join(roomId, name, appearanceId, this.multiplayerJoinOptions()),
+      leave: () => this.multiplayer.leave(),
+    });
+    this.hud.setEconomy(this.wallet, () => this.persistProgress(), (event) => this.storyChapter.hasEvent(event));
+    this.hud.setClothingOwnership(this.ownedCapeIds, this.ownedAppearanceIds, this.handleTailorPurchase);
+    this.walletUnsubscribe = this.wallet.subscribe(() => this.persistProgress());
     this.combatUnsubscribe = this.combatState.subscribe((snapshot) => {
       this.hud.updateCombatStatus(snapshot);
       this.persistProgress();
@@ -296,10 +427,45 @@ export class FoundationScene extends Phaser.Scene {
       callback: () => this.persistProgress(),
     });
     this.enemies = world.enemySpawns.map((spawn) => {
-      const enemy = new EnemyEntity(this, spawn);
+      const enemy = new EnemyEntity(
+        this,
+        spawn,
+        spawn.id !== "south-ridge-stalker-1",
+        (cue, bossStyle) => this.gameAudio.playEnemyCue(cue, bossStyle),
+      );
       this.physics.add.collider(enemy, world.blockers);
       return enemy;
     });
+    const townLines: Readonly<Record<string, readonly string[]>> = {
+      jessie: ["The south path smells sweet after rain.", "Bram still owes me a proper garden hinge."],
+      bram: ["Quartz is strong, but the ridge should not be mined carelessly.", "A good hammer lets the metal settle before the next blow."],
+      alden: ["The creekstone trade has been brisk this week.", "River quartz is dearer every season."],
+      orin: ["Room Two is still set aside for Ivo.", "Mint tea helps on a wet evening."],
+      maren: ["The old trail markers are harder to read in rain.", "I heard a tap from the ridge after dusk."],
+      soren: ["Those stone markers have fresh chalk on them.", "The west path feels shorter than it used to."],
+      kael: ["I have a note for Pella, if I can catch her.", "The bridge keeper asked me to count the planks again."],
+    };
+    const enemyLines: Readonly<Record<string, readonly string[]>> = {
+      scout: ["Leave the marker alone.", "No farther, bridge-walker."],
+      stalker: ["Too far from the trail.", "I can smell the quartz on you."],
+    };
+    const speakers: ChatterSpeaker[] = [
+      { id: "tavi", name: "Tavi", actor: this.bridgeKeeper, lines: ["The ledger is balanced today. Let it stay that way.", "Mind the planks; some have carried too much stone."] },
+      { id: "noura", name: "Noura", actor: this.noura, lines: ["My chain marks say the path moved forty paces.", "A clean measure is worth another argument with Pella."] },
+      { id: "pella", name: "Pella", actor: this.pella, lines: ["My sign has not moved an inch.", "You can trust the wet paint before a brass ruler."] },
+      ...this.ambientNpcs.map((actor, index) => {
+        const config = MOSSVALE_AMBIENT_NPCS[index];
+        return { id: config?.id ?? `villager-${index}`, name: config?.name ?? "Villager", actor, lines: townLines[config?.id ?? ""] ?? [config?.remark ?? "Lovely day for a walk."] };
+      }),
+      ...this.enemies.filter((enemy) => enemy.archetype.tier !== "boss").map((enemy) => ({
+        id: enemy.spawn.id,
+        name: enemy.archetype.label,
+        actor: enemy,
+        lines: enemyLines[enemy.spawn.kind] ?? ["Grrr...", "Fresh tracks."],
+        hostile: true,
+      })),
+    ];
+    this.chatter = new CharacterChatter(this, this.player, speakers);
     this.combat = new CombatController(
       this,
       this.player,
@@ -314,9 +480,15 @@ export class FoundationScene extends Phaser.Scene {
           this.storyChapter.record("defeated-ruin-warden");
         }
       },
+      (enemy) => this.claimEnemyReward(enemy),
+      (ability) => this.multiplayer.requestPvpAttack(ability),
     );
     this.hud.setCombatHandlers(
-      (weaponId) => this.combatState.equipWeapon(weaponId),
+      (weaponId) => {
+        this.combatState.equipWeapon(weaponId);
+        this.player.setEquipment(weaponId, this.equippedCapeId);
+        this.multiplayer.setEquippedWeapon(weaponId);
+      },
       (itemId) => this.combat.useHerbalSalve(itemId),
       (itemId) => {
         if (itemId === "waystone_charm") {
@@ -324,7 +496,18 @@ export class FoundationScene extends Phaser.Scene {
           this.hud.showNotice("Waystone Charm attuned! Max health increased to 130.");
         }
       },
+      (capeId) => {
+        this.equippedCapeId = capeId;
+        this.player.setEquipment(this.combatState.weaponId, capeId);
+        this.persistProgress();
+      },
+      (toolId) => {
+        this.equippedToolId = toolId;
+        this.persistProgress();
+      },
     );
+    this.hud.setEquippedCape(this.equippedCapeId);
+    this.hud.setEquippedTool(this.equippedToolId);
     this.storyUnsubscribe = this.storyChapter.subscribe(
       this.updateStoryState,
     );
@@ -350,6 +533,12 @@ export class FoundationScene extends Phaser.Scene {
           action: "Enter",
           priority: 2,
           interact: this.enterHouse,
+        },
+        {
+          position: world.weaponRackStation,
+          action: "Browse Bram's weapon rack",
+          priority: 3,
+          interact: () => this.hud.openShop(),
         },
         {
           position: this.bridgeKeeper,
@@ -476,6 +665,48 @@ export class FoundationScene extends Phaser.Scene {
           interact: this.inspectCreekWaymark,
         },
         {
+          position: this.createStoryClueProp("southern-chain-mark", 1680, 1660, "marker"),
+          action: "Read Ivo's second chain mark",
+          priority: 2,
+          canInteract: () =>
+            this.storyChapter.hasEvent("heard-counterweight-plan") &&
+            !this.storyChapter.hasEvent("measured-southern-anchor"),
+          interact: () => this.openDialogue(
+            "Ivo's Second Measure",
+            [
+              "Three survey nails cross the ridge in a line. Their heads are worn on the eastern side, where the stone has been settling toward the Hollow.",
+              "Ivo's chalk note reads: 'Don't force the seam. Make the two anchors answer at the same pitch.'",
+            ],
+            () => {
+              this.storyChapter.record("measured-southern-anchor");
+              this.emitResonanceRing(1680, 1660, 0x8fe0ff);
+              this.hud.showNotice("Ivo's chain mark recorded. The eastern anchor needs a living guard cleared first.");
+            },
+          ),
+        },
+        {
+          position: this.createStoryClueProp("soren-whetstone", 1500, 1782, "whetstone"),
+          action: "Recover Soren's whetstone",
+          priority: 2,
+          canInteract: () => {
+            const stalker = this.enemies.find((enemy) => enemy.spawn.id === "south-ridge-stalker-1");
+            return this.storyChapter.hasEvent("asked-soren-whetstone") &&
+              !this.storyChapter.hasEvent("found-soren-whetstone") &&
+              (stalker === undefined || !stalker.isAlive);
+          },
+          interact: () => this.openDialogue(
+            "Ivo's Pocket Whetstone",
+            [
+              "The briar stalker's tracks circle a flat stone, polished smooth by years of use. Ivo's initials are scratched into the leather loop.",
+              "A ridge rubbing is tucked beneath it: a small mark pointing east, beyond the chain line.",
+            ],
+            () => {
+              this.storyChapter.record("found-soren-whetstone");
+              this.hud.showNotice("Recovered Ivo's whetstone. Soren will know what the east-pointing mark means.");
+            },
+          ),
+        },
+        {
           position: world.groveWaymark,
           action: "Inspect grove waymark",
           priority: 2,
@@ -526,44 +757,82 @@ export class FoundationScene extends Phaser.Scene {
           },
         },
         {
+          position: world.crookedLanternDoor,
+          action: "Enter The Crooked Lantern Inn",
+          priority: 3,
+          interact: () => this.enterMossvaleInn(),
+        },
+        {
           position: world.eastPassExit,
           action: "Enter Whispering Hollow",
           priority: 3,
           interact: () => this.enterWhisperingHollow(),
         },
+        ...copperLadleStations().map((position, laneIndex) => ({
+          position,
+          action: `Cook at station ${laneIndex + 1} — The Copper Ladle`,
+          priority: 3,
+          interact: () => this.enterCopperLadle(position.id),
+        })),
         ...this.ambientNpcs.map((npc) => ({
           position: npc,
           action: `Speak with ${npc.config.name}`,
           priority: 1,
           interact: () => {
+            let playVoiceAfterDialogue: (() => void) | null = null;
             if (
               npc.config.id === "bram" &&
               !this.storyChapter.hasEvent("met-bram")
             ) {
               this.storyChapter.record("met-bram");
-              this.gameAudio.playCharacterVoice("bram");
+              playVoiceAfterDialogue = () => this.gameAudio.playCharacterVoice("bram");
               this.persistProgress();
+            } else if (npc.config.id === "bram") {
+              playVoiceAfterDialogue = () => this.gameAudio.playRecurringCharacterVoice("bram");
             } else if (
               npc.config.id === "jessie" &&
               !this.storyChapter.hasEvent("met-jessie")
             ) {
               this.storyChapter.record("met-jessie");
-              this.gameAudio.playCharacterVoice("jessie");
+              playVoiceAfterDialogue = () => this.gameAudio.playCharacterVoice("jessie");
               this.persistProgress();
+            } else if (npc.config.id === "jessie") {
+              playVoiceAfterDialogue = () => this.gameAudio.playRecurringCharacterVoice("jessie");
             }
             this.openDialogue(
               npc.config.name,
               getAmbientNpcDialogue(npc.config.id, this.storyChapter),
               () => {
+                playVoiceAfterDialogue?.();
+                if (npc.config.id === "jessie") this.hud.openShop("tailor");
+                if (npc.config.id === "soren") {
+                  if (!this.storyChapter.hasEvent("asked-soren-whetstone")) {
+                    this.storyChapter.record("asked-soren-whetstone");
+                    this.hud.showNotice("Side quest started: Ivo's Pocket Whetstone");
+                  } else if (
+                    this.storyChapter.hasEvent("found-soren-whetstone") &&
+                    !this.storyChapter.hasEvent("returned-soren-whetstone")
+                  ) {
+                    const returned = this.inventory.addMany(
+                      [{ itemId: "creek_crystal", quantity: 1 }],
+                      () => this.storyChapter.record("returned-soren-whetstone"),
+                    );
+                    if (returned) {
+                      this.hud.showNotice("Soren recognizes Ivo's whetstone. +1 River Quartz, +30 Bridge Marks.");
+                    } else {
+                      this.hud.showNotice("Your pack is full. Soren will keep the whetstone safe until you make room.");
+                    }
+                  }
+                }
                 if (
                   npc.config.id === "bram" &&
                   this.storyChapter.hasEvent("read-cairn-inscription")
                 ) {
-                  const wasComplete = this.storyChapter.getSnapshot().complete;
+                  const wasChapterTwo = this.storyChapter.getSnapshot().chapterNumber === 2;
                   this.storyChapter.record("resolved-bram-forge");
-                  if (!wasComplete && this.storyChapter.getSnapshot().complete) {
+                  if (wasChapterTwo && this.storyChapter.getSnapshot().chapterNumber === 3) {
                     this.hud.showNotice(
-                      "Chapter 2 Complete: The Ledger of Borrowed Miles!",
+                      "Chapter 2 Complete! The Counterweight Accord begins with Noura.",
                     );
                   }
                   this.persistProgress();
@@ -578,14 +847,16 @@ export class FoundationScene extends Phaser.Scene {
           priority: 2,
           canInteract: () => !this.openedCaches.has(cache.id),
           interact: () => {
-            this.openedCaches.add(cache.id);
+            if (!this.inventory.addMany(cache.items, () => this.openedCaches.add(cache.id))) {
+              this.hud.showNotice("Your pack is full. The cache is still here; make room and try again.");
+              return;
+            }
             cache.visual.setAlpha(0.45);
+            this.gameAudio.playContainer();
             this.gameAudio.playPickup();
-            const labels = cache.items.map((entry) => {
-              this.inventory.add(entry.itemId, entry.quantity);
-              return `+${entry.quantity} ${getItemDefinition(entry.itemId).name}`;
-            });
+            const labels = cache.items.map((entry) => `+${entry.quantity} ${getItemDefinition(entry.itemId).name}`);
             this.hud.showNotice(`Supply cache: ${labels.join(", ")}`);
+            this.persistProgress();
           },
         })),
         ...this.moments.interactionTargets,
@@ -594,6 +865,45 @@ export class FoundationScene extends Phaser.Scene {
       (prompt) => this.hud.setInteractionPrompt(prompt),
       () => this.gameAudio.playInteraction(),
     );
+    this.interactions.addTarget({
+      position: this.lowharborEntrance,
+      action: "Speak with Mara from Lowharbor",
+      priority: 2,
+      // Keep Mara's prompt discoverable even before the story gate is met.
+      // Hiding the target made the coast road look broken instead of locked.
+      canInteract: () => true,
+      interact: () => {
+        if (!this.storyChapter.hasEvent("reported-counterweight-accord")) {
+          this.hud.showNotice("Mara's coast road opens after Noura records the Counterweight Accord.");
+          return;
+        }
+        if (!this.storyChapter.hasEvent("heard-lowharbor-invitation")) {
+          this.openDialogue("Mara · Lowharbor Bellkeeper", [
+            "The eastern road has settled again. I came from Lowharbor by the southern coast road, nowhere near your old stones.",
+            "Our harbor warning bell has gone silent, and the glass orchard beacon has answered it from across the water. The public bus is waiting just beside us if you want to see it for yourself.",
+          ], () => {
+            this.storyChapter.record("heard-lowharbor-invitation");
+            this.persistProgress();
+          });
+        } else {
+          this.hud.showNotice("The public bus to Lowharbor is waiting beside Mara.");
+        }
+      },
+    });
+    this.interactions.addTarget({
+      position: { x: MOSSVALE_COASTAL_STOP.x - 48, y: MOSSVALE_COASTAL_STOP.y + 8 },
+      action: "Board the Public Bus to Lowharbor",
+      priority: 3,
+      canInteract: () => this.storyChapter.hasEvent("heard-lowharbor-invitation"),
+      interact: () => this.enterLowharbor(),
+    });
+    this.restoreStorageChests(saved?.storageChests ?? []);
+    this.hud.setStorageChestHandlers(
+      (slotIndex) => this.beginChestPlacement(slotIndex),
+      () => this.cancelChestPlacement(),
+    );
+    this.input.on(Phaser.Input.Events.POINTER_MOVE, this.updateChestPlacementPreview, this);
+    this.input.on(Phaser.Input.Events.POINTER_DOWN, this.handleChestPlacementPointerDown, this);
 
     this.input.on(
       Phaser.Input.Events.POINTER_DOWN,
@@ -602,21 +912,17 @@ export class FoundationScene extends Phaser.Scene {
     );
     this.input.keyboard?.on("keydown", this.handleAudioGesture, this);
 
-    if (this.profile === null) {
-      this.hud.showCharacterCreator(
-        null,
-        (appearanceId) => getExplorerPreviewCanvas(this, appearanceId),
-        (appearanceId) => this.player.setAppearance(appearanceId),
-        this.completeCharacterCreation,
-      );
-    } else {
-      this.beginLocationIntroduction();
-    }
+    this.showMainMenu();
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
   }
 
   override update(time: number, delta: number): void {
+    if (this.chestPlacementPreview !== null) {
+      this.updateChestPlacementPreview(this.input.activePointer);
+    }
+    this.copperLadle?.update(delta);
+    this.updateRemotePlayerPresentation(time, delta);
     const envSnapshot = this.environment.update(delta);
     this.weatherOverlay.update(delta, envSnapshot);
     this.gameAudio.setRainIntensity(envSnapshot.rainIntensity);
@@ -635,8 +941,10 @@ export class FoundationScene extends Phaser.Scene {
           : 0;
     this.world.nightGlows.forEach((glow) => glow.setAlpha(glowAlpha));
     this.environmentMotion.update(time);
+    this.player.setEquipment(this.combatState.weaponId, this.equippedCapeId);
     this.bridgeKeeper.update();
     this.playerNameplate.update();
+    this.lowharborVisitor?.update(envSnapshot.phase);
     this.noura.update();
     this.pella.update(envSnapshot.phase);
     this.ambientNpcs.forEach((npc) => npc.updateRoutine(time, envSnapshot.phase));
@@ -644,20 +952,34 @@ export class FoundationScene extends Phaser.Scene {
     const inputEnabled =
       !this.transitioningRegion &&
       !this.introductionActive &&
-      !this.hud.isInputCaptured;
+      !this.copperLadle?.isActive &&
+      !this.hud.isInputCaptured &&
+      !this.multiplayerPanel.isInputCaptured &&
+      this.chestPlacementPreview === null &&
+      !this.networkPlayerDead;
     this.movement.setEnabled(inputEnabled);
     this.interactions.setEnabled(inputEnabled);
     this.combat.setEnabled(inputEnabled);
     if (!this.combat.isKnockbackActive) {
       this.movement.update(time);
     }
+    this.multiplayer?.updateInput(this.movement.getNetworkInput(), delta);
     this.gameAudio.updateFootsteps(
       delta,
       this.movement.isMoving && !this.combat.isKnockbackActive,
       this.movement.isSprinting,
       getMossvaleSurfaceAt(this.player.x, this.player.y),
     );
+    this.footstepEffects.update(
+      delta,
+      this.player.x,
+      this.player.y,
+      this.movement.isMoving && !this.combat.isKnockbackActive,
+      this.movement.isSprinting,
+      getMossvaleSurfaceAt(this.player.x, this.player.y),
+    );
     this.combat.update(time);
+    if (inputEnabled) this.chatter.update(time);
     const encounterZone = this.combat.activeEncounterZone;
     this.soundtrack.setCombatEncounter(encounterZone !== null, encounterZone ?? "combat");
     this.interactions.update();
@@ -683,7 +1005,9 @@ export class FoundationScene extends Phaser.Scene {
 
   private readonly completeCharacterCreation = (
     profile: CharacterProfile,
+    capeId: CapeId | null,
   ): void => {
+    const editingExistingCharacter = this.profile !== null;
     try {
       saveCharacterProfile(window.sessionStorage, profile);
     } catch (error) {
@@ -698,16 +1022,112 @@ export class FoundationScene extends Phaser.Scene {
     }
 
     this.profile = profile;
+    this.equippedCapeId = capeId;
     this.player.setAppearance(profile.appearanceId);
+    this.player.setEquipment(this.combatState.weaponId, capeId);
     this.playerNameplate.setCharacterName(profile.name);
     this.player.setVisible(true);
     this.playerNameplate.setVisible(true);
+    this.lowharborVisitor.setPresentationVisible(true);
     this.hud.closeCharacterCreator();
     this.persistProgress();
-    this.beginLocationIntroduction();
+    if (editingExistingCharacter) this.showMainMenu();
+    else this.beginLocationIntroduction();
   };
 
+  private readonly handleTailorPurchase = (offer: import("../systems/EconomySystem").TailorOffer): void => {
+    if (offer.kind === "cape") this.ownedCapeIds = [...new Set([...this.ownedCapeIds, offer.capeId])];
+    else this.ownedAppearanceIds = [...new Set([...this.ownedAppearanceIds, offer.appearanceId])];
+    this.hud.setClothingOwnership(this.ownedCapeIds, this.ownedAppearanceIds, this.handleTailorPurchase);
+    this.persistProgress();
+  };
+
+  private showMainMenu(): void {
+    this.hud.showMainMenu(this.profile !== null, {
+      onStart: () => {
+        if (this.profile === null) {
+          this.openCharacterCreator(null);
+          return;
+        }
+        this.hud.closeMainMenu();
+        if (this.currentRegion === "merebridge_ward") {
+          this.time.delayedCall(0, () => this.enterMerebridgeWard(false));
+        } else if (this.currentRegion === "lowharbor") {
+          this.time.delayedCall(0, () => this.enterLowharbor(false));
+        } else if (this.currentRegion === "whispering_hollow" || this.currentRegion === "echoing_depths") {
+          this.time.delayedCall(0, () => this.enterWhisperingHollow(false, this.currentRegion === "echoing_depths"));
+        } else {
+          this.beginLocationIntroduction();
+        }
+      },
+      onCustomize: () => this.openCharacterCreator(this.profile),
+      onNewGame: this.handleNewGame,
+      onSettings: () => this.hud.openMainMenuSettings(),
+    });
+  }
+
+  private openCharacterCreator(initialProfile: CharacterProfile | null): void {
+    this.hud.showCharacterCreator(
+      initialProfile,
+      (appearanceId, capeId) => getExplorerPreviewCanvas(this, appearanceId, capeId),
+      (appearanceId) => this.player.setAppearance(appearanceId),
+      this.completeCharacterCreation,
+      this.equippedCapeId,
+      (capeId) => this.player.setEquipment(this.combatState.weaponId, capeId),
+      () => this.showMainMenu(),
+    );
+  }
+
   private readonly updateStoryState = (): void => {
+    const storyPayouts: Partial<Record<ChapterEvent, number>> = {
+      "found-creek-waymark": 12,
+      "found-grove-waymark": 12,
+      "inspected-returning-road": 18,
+      "defeated-ruin-warden": 24,
+      "inspected-ancient-waystone": 20,
+      "entered-whispering-hollow": 12,
+      "inspected-inn-folio": 18,
+      "inspected-southern-seam": 15,
+      "inspected-hollow-warning": 8,
+      "inspected-route-board": 8,
+      "read-cairn-inscription": 25,
+      "reported-to-tavi": 15,
+      "resolved-tavi-ledger": 15,
+      "resolved-bram-forge": 20,
+      "heard-counterweight-plan": 10,
+      "measured-southern-anchor": 18,
+      "defeated-counterweight-sentinel": 28,
+      "tuned-east-anchor": 24,
+      "reported-counterweight-accord": 40,
+      "read-ossuary-register": 20,
+      "inspected-west-counterweight": 18,
+      "inspected-red-sigil": 18,
+      "returned-soren-whetstone": 30,
+      "heard-lowharbor-invitation": 12,
+      "met-lowharbor-keeper": 14,
+      "read-lowharbor-charter": 16,
+      "defeated-breakwater-guardian": 28,
+      "recovered-lowharbor-clapper": 12,
+      "rang-lowharbor-bell": 30,
+      "met-glasshouse-keeper": 14,
+      "found-singing-glass": 18,
+      "defeated-glasshouse-guardian": 36,
+      "restored-windglass-lens": 35,
+      "entered-drowned-archive": 18,
+      "read-drowned-archive": 30,
+      "told-mara-archive": 14,
+      "told-rill-archive": 14,
+      "reconciled-twin-keepers": 35,
+      "opened-stormspire": 20,
+      "defeated-gale-keeper": 85,
+      "rang-dawn-chime": 100,
+    };
+    for (const event of this.storyChapter.getEvents()) {
+      const amount = storyPayouts[event];
+      if (amount !== undefined && this.wallet.claimReward(`story:${event}`, amount)) {
+        this.hud.showNotice(`Journal reward: +${amount} Bridge Marks`);
+      }
+    }
     this.hud.updateQuestTracker(this.storyChapter.getSnapshot());
     this.persistProgress();
 
@@ -723,6 +1143,11 @@ export class FoundationScene extends Phaser.Scene {
         "The paired marks align. A worn path appears beyond them.",
       );
     }
+  };
+
+  private readonly claimEnemyReward = (enemy: EnemyEntity): number => {
+    const amount = enemy.archetype.rewardCoins;
+    return this.wallet.claimReward(`enemy:${enemy.spawn.id}`, amount) ? amount : 0;
   };
 
   private createLocationIntroduction(): void {
@@ -908,6 +1333,8 @@ export class FoundationScene extends Phaser.Scene {
     }
 
     const exteriorPosition = { x: this.player.x, y: this.player.y };
+    this.hud.closeChestStorage();
+    this.gameAudio.playDoor();
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
     this.hud.setInteractionPrompt(null);
@@ -920,6 +1347,13 @@ export class FoundationScene extends Phaser.Scene {
       profile: this.profile,
       placedFurniture: this.houseFurniture,
       unlockedFurniture: this.unlockedFurniture,
+      houseStorageChests: [...this.houseStorageChests, ...this.portableStorageChests],
+      inventory: this.inventory,
+      onUpdateHouseStorageChests: (items: readonly StoredChestData[]) => {
+        this.houseStorageChests = items.filter((item) => item.location === "house");
+        this.portableStorageChests = items.filter((item) => item.location === "carried");
+        this.persistProgress();
+      },
       onUpdateFurniture: (items: readonly PlacedFurnitureItem[]) => {
         this.houseFurniture = [...items];
         this.persistProgress();
@@ -949,12 +1383,16 @@ export class FoundationScene extends Phaser.Scene {
 
   private readonly talkToTavi = (): void => {
     const entry = getTaviDialogue(this.storyChapter);
+    let playVoiceAfterDialogue: (() => void) | null = null;
     if (!this.storyChapter.hasEvent("met-tavi")) {
       this.storyChapter.record("met-tavi");
-      this.gameAudio.playCharacterVoice("tavi");
+      playVoiceAfterDialogue = () => this.gameAudio.playCharacterVoice("tavi");
       this.persistProgress();
+    } else {
+      playVoiceAfterDialogue = () => this.gameAudio.playRecurringCharacterVoice("tavi");
     }
     this.openDialogue(entry.speaker, entry.lines, () => {
+      playVoiceAfterDialogue?.();
       if (this.storyChapter.hasEvent("inspected-ancient-waystone")) {
         this.storyChapter.record("reported-to-tavi");
       }
@@ -973,11 +1411,25 @@ export class FoundationScene extends Phaser.Scene {
 
   private readonly talkToNoura = (): void => {
     const entry = getNouraDialogue(this.storyChapter);
+    const startingAccord =
+      this.storyChapter.hasEvent("resolved-bram-forge") &&
+      !this.storyChapter.hasEvent("heard-counterweight-plan");
+    const completingAccord =
+      this.storyChapter.hasEvent("tuned-east-anchor") &&
+      !this.storyChapter.hasEvent("reported-counterweight-accord");
     const newlyReported =
       this.storyChapter.hasEvent("inspected-ancient-waystone") &&
       !this.storyChapter.hasEvent("reported-to-noura");
     this.openDialogue(entry.speaker, entry.lines, () => {
       this.storyChapter.record("met-noura");
+      if (startingAccord) {
+        this.storyChapter.record("heard-counterweight-plan");
+        this.hud.showNotice("Chapter 3 unlocked: The Counterweight Accord");
+      }
+      if (completingAccord) {
+        this.storyChapter.record("reported-counterweight-accord");
+        this.hud.showNotice("The Counterweight Accord holds. Noura closes Ivo's chain book; a visitor from Lowharbor is waiting on the southern road.");
+      }
       if (newlyReported) {
         this.storyChapter.record("reported-to-noura");
         this.hud.showNotice("Noura updated her survey of the folded road.");
@@ -989,10 +1441,46 @@ export class FoundationScene extends Phaser.Scene {
     const entry = getPellaDialogue(this.storyChapter);
     this.openDialogue(entry.speaker, entry.lines, () => {
       this.storyChapter.record("spoke-with-pella");
+      if (
+        this.storyChapter.hasEvent("rang-dawn-chime") &&
+        !this.storyChapter.hasEvent("pella-heard-lowharbor-news")
+      ) {
+        this.storyChapter.record("pella-heard-lowharbor-news");
+        this.persistProgress();
+      }
+      if (
+        this.storyChapter.hasEvent("found-pella-private-tally") &&
+        !this.storyChapter.hasEvent("returned-pella-private-tally")
+      ) {
+        const paid = this.wallet.claimReward("story:pella-private-tally", 24);
+        this.storyChapter.record("returned-pella-private-tally");
+        this.hud.showNotice(paid
+          ? "Pella tucks the names into her dry box. +24 Bridge Marks."
+          : "Pella tucks the names into her dry box. She has already paid you for the trouble.");
+        this.persistProgress();
+      }
     });
   };
 
   private readonly readTrailSign = (): void => {
+    if (
+      this.storyChapter.hasEvent("spoke-with-pella") &&
+      !this.storyChapter.hasEvent("found-pella-private-tally")
+    ) {
+      this.openDialogue(
+        "The reverse of Pella's fork sign",
+        [
+          "Under the weatherproof backing, Pella has penciled a list of names beside dates and tiny arrows. The dates span ten years; each entry ends with the same note: 'walked them back to the fork.'",
+          "At the bottom, in newer ink: 'If they think the road is laughing at them, make the arrow kinder.' This isn't a survey. It's a record of everyone she refused to leave feeling foolish.",
+        ],
+        () => {
+          this.storyChapter.record("found-pella-private-tally");
+          this.hud.showNotice("Found Pella's private tally. She has kept track of every lost traveler she helped.");
+          this.persistProgress();
+        },
+      );
+      return;
+    }
     this.openDialogue(
       "Pella's weathered trail sign",
       [
@@ -1059,16 +1547,30 @@ export class FoundationScene extends Phaser.Scene {
   };
 
   private readonly handlePlayerDefeated = (): void => {
-    this.combatState.respawn(this.time.now);
-    const body = this.player.body;
-    if (body instanceof Phaser.Physics.Arcade.Body) {
-      body.reset(600, 510);
-    } else {
-      this.player.setPosition(600, 510);
+    if (this.multiplayer?.isConnected) {
+      this.multiplayer.requestHomeRespawn();
+      this.hud.showNotice("You were defeated. The room is returning you to your cottage.");
+      return;
     }
-    this.hud.showNotice(
-      "Tavi helped you back to Mossvale. Rest at the cottage or brew a salve.",
-    );
+    this.movement.setEnabled(false);
+    this.interactions.setEnabled(false);
+    this.combat.setEnabled(false);
+    let finished = false;
+    this.cameras.main.fadeOut(280, 24, 31, 27, (_camera: unknown, progress: number) => {
+      if (progress < 1 || finished) return;
+      finished = true;
+      this.combatState.respawn(this.time.now);
+      const x = this.world.houseDoor.x;
+      const y = this.world.houseDoor.y + 24;
+      const body = this.player.body;
+      if (body instanceof Phaser.Physics.Arcade.Body) body.reset(x, y);
+      else this.player.setPosition(x, y);
+      this.cameras.main.fadeIn(320, 24, 31, 27);
+      this.movement.setEnabled(true);
+      this.interactions.setEnabled(true);
+      this.combat.setEnabled(true);
+      this.hud.showNotice("You wake at your own cottage, with your belongings intact.");
+    });
   };
 
   private readonly inspectReturningRoad = (): void => {
@@ -1119,19 +1621,21 @@ export class FoundationScene extends Phaser.Scene {
     });
   }
 
-  private enterWhisperingHollow(): void {
+  private enterWhisperingHollow(persist = true, startInEchoingDepths = false): void {
     if (this.profile === null || this.transitioningRegion) {
       return;
     }
 
     this.transitioningRegion = true;
+    this.hud.closeChestStorage();
+    this.gameAudio.playDoor();
     this.currentRegion = "whispering_hollow";
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
     this.hud.setInteractionPrompt(null);
     this.soundtrack.setCombatEncounter(false);
-    this.soundtrack.setZone("mystery");
-    this.persistProgress();
+    this.soundtrack.setZone("whispering-hollow");
+    if (persist) this.persistProgress();
 
     this.cameras.main.fadeOut(220, 23, 39, 32, (_cam: unknown, progress: number) => {
       if (progress >= 1) {
@@ -1141,7 +1645,10 @@ export class FoundationScene extends Phaser.Scene {
           soundtrack: this.soundtrack,
           profile: this.profile!,
           inventory: this.inventory,
+          wallet: this.wallet,
+          openedCaches: this.openedCaches,
           combatState: this.combatState,
+          getEquippedCapeId: () => this.equippedCapeId,
           storyChapter: this.storyChapter,
           environment: this.environment,
           onUnlockCrystalLantern: () => {
@@ -1154,6 +1661,14 @@ export class FoundationScene extends Phaser.Scene {
           },
           onSave: () => this.persistProgress(),
           onLeaveToMossvale: () => this.returnFromWhisperingHollow(),
+          onRegionChanged: (region: RegionId) => {
+            this.currentRegion = region;
+            this.player.setPosition(2490, 380);
+            const body = this.player.body;
+            if (body instanceof Phaser.Physics.Arcade.Body) body.reset(2490, 380);
+            this.persistProgress();
+          },
+          startInEchoingDepths,
         });
         this.scene.sleep();
       }
@@ -1175,11 +1690,284 @@ export class FoundationScene extends Phaser.Scene {
     this.persistProgress();
   }
 
+  private enterMerebridgeWard(persist = true): void {
+    if (this.profile === null || this.transitioningRegion) return;
+
+    this.transitioningRegion = true;
+    this.hud.closeChestStorage();
+    this.currentRegion = "merebridge_ward";
+    this.movement.setEnabled(false);
+    this.interactions.setEnabled(false);
+    this.hud.setInteractionPrompt(null);
+    this.soundtrack.setCombatEncounter(false);
+    this.soundtrack.setZone("exploration");
+    if (persist) this.persistProgress();
+
+    this.cameras.main.fadeOut(220, 23, 39, 32, (_camera: unknown, progress: number) => {
+      if (progress < 1) return;
+      this.scene.launch(MerebridgeWardScene.KEY, {
+        hud: this.hud,
+        gameAudio: this.gameAudio,
+        soundtrack: this.soundtrack,
+        profile: this.profile!,
+        inventory: this.inventory,
+        wallet: this.wallet,
+        openedCaches: this.openedCaches,
+        environment: this.environment,
+        onSave: () => this.persistProgress(),
+        onLeaveToMossvale: () => this.returnFromMerebridgeWard(),
+      });
+      this.scene.sleep();
+    });
+  }
+
+  private enterMossvaleInn(): void {
+    if (this.profile === null || this.transitioningRegion) return;
+    this.transitioningRegion = true;
+    this.hud.closeChestStorage();
+    this.movement.setEnabled(false);
+    this.interactions.setEnabled(false);
+    this.hud.setInteractionPrompt(null);
+    this.cameras.main.fadeOut(180, 24, 33, 30, (_camera: unknown, progress: number) => {
+      if (progress < 1) return;
+      this.scene.launch("merebridge-tavern-interior", {
+        hud: this.hud,
+        gameAudio: this.gameAudio,
+        profile: this.profile!,
+        storyChapter: this.storyChapter,
+        inventory: this.inventory,
+        wallet: this.wallet,
+        onSave: () => this.persistProgress(),
+        enableMossvaleStory: true,
+        exitAction: "Exit to Mossvale",
+        onReturn: () => {
+          this.scene.stop("merebridge-tavern-interior");
+          this.scene.wake();
+          const returnPoint = { x: this.world.crookedLanternDoor.x, y: this.world.crookedLanternDoor.y + 13 };
+          this.player.setPosition(returnPoint.x, returnPoint.y);
+          const body = this.player.body;
+          if (body instanceof Phaser.Physics.Arcade.Body) body.reset(returnPoint.x, returnPoint.y);
+          this.cameras.main.setBounds(0, 0, this.world.width, this.world.height);
+          this.cameras.main.setZoom(1.04);
+          this.cameras.main.startFollow(this.player, true, 0.12, 0.12);
+          this.transitioningRegion = false;
+          this.movement.setEnabled(true);
+          this.cameras.main.fadeIn(180, 24, 33, 30);
+        },
+      });
+      this.scene.sleep();
+    });
+  }
+
+  private async enterLowharbor(persist = true): Promise<void> {
+    if (this.profile === null || this.transitioningRegion) return;
+    if (!this.storyChapter.hasEvent("reported-counterweight-accord")) {
+      this.hud.showNotice("The coast road opens after Noura records the Counterweight Accord.");
+      return;
+    }
+
+    this.transitioningRegion = true;
+    this.hud.closeChestStorage();
+    this.movement.setEnabled(false);
+    this.interactions.setEnabled(false);
+    this.hud.setInteractionPrompt(null);
+    const travel = await this.multiplayer.travelTo("lowharbor");
+    if (!travel.accepted) {
+      this.transitioningRegion = false;
+      this.movement.setEnabled(true);
+      this.interactions.setEnabled(true);
+      this.hud.showNotice("The coast bus needs you beside the Mossvale stop before it can depart.");
+      return;
+    }
+    this.currentRegion = "lowharbor";
+    this.soundtrack.setCombatEncounter(false);
+    this.soundtrack.setZone("lowharbor");
+    this.gameAudio.enterLowharbor();
+    if (persist) this.persistProgress();
+
+    this.cameras.main.fadeOut(220, 30, 48, 53, (_camera: unknown, progress: number) => {
+      if (progress < 1) return;
+      this.scene.launch(LowharborScene.KEY, {
+        hud: this.hud,
+        gameAudio: this.gameAudio,
+        soundtrack: this.soundtrack,
+        profile: this.profile!,
+        inventory: this.inventory,
+        wallet: this.wallet,
+        combatState: this.combatState,
+        multiplayer: this.multiplayer,
+        getEquippedCapeId: () => this.equippedCapeId,
+        storyChapter: this.storyChapter,
+        onSave: () => this.persistProgress(),
+        onReturn: (position?: { readonly x: number; readonly y: number }) => this.returnFromLowharbor(position),
+        onUnlockCrystalLantern: () => {
+          if (!this.unlockedFurniture.includes("crystal_lantern")) {
+            this.unlockedFurniture = [...this.unlockedFurniture, "crystal_lantern"];
+            this.persistProgress();
+          }
+        },
+      });
+      this.scene.sleep();
+    });
+  }
+
+  private returnFromLowharbor(position?: { readonly x: number; readonly y: number }): void {
+    this.transitioningRegion = false;
+    this.currentRegion = "mossvale";
+    this.soundtrack.setCombatEncounter(false);
+    this.soundtrack.setZone("village");
+    const x = position?.x ?? MOSSVALE_COASTAL_STOP.x + 78;
+    const y = position?.y ?? MOSSVALE_COASTAL_STOP.y + 20;
+    this.player.setPosition(x, y);
+    const body = this.player.body;
+    if (body instanceof Phaser.Physics.Arcade.Body) body.reset(x, y);
+    this.scene.wake();
+    this.cameras.main.fadeIn(220, 30, 48, 53);
+    this.movement.setEnabled(true);
+    this.interactions.setEnabled(true);
+    this.persistProgress();
+  }
+
+  private returnFromMerebridgeWard(): void {
+    this.transitioningRegion = false;
+    this.currentRegion = "mossvale";
+    this.player.setPosition(230, 410);
+    const body = this.player.body;
+    if (body instanceof Phaser.Physics.Arcade.Body) body.reset(230, 410);
+    this.scene.wake();
+    this.cameras.main.fadeIn(220, 23, 39, 32);
+    this.movement.setEnabled(true);
+    this.interactions.setEnabled(true);
+    this.persistProgress();
+  }
+
+  private pendingCopperStation: number | null = null;
+
+  private async enterCopperLadle(stationIndex: number): Promise<void> {
+    if (this.transitioningRegion || this.copperLadle.isActive || this.pendingCopperStation !== null) return;
+    this.pendingCopperStation = stationIndex;
+    const claimed = await this.multiplayer.claimCopperStation(stationIndex);
+    this.pendingCopperStation = null;
+    if (!claimed) {
+      this.hud.showNotice(`Station ${stationIndex + 1} is busy. Try another cook station.`);
+      return;
+    }
+    if (this.transitioningRegion || this.copperLadle.isActive) {
+      this.multiplayer.releaseCopperStation();
+      return;
+    }
+    this.copperLadle.open(stationIndex);
+  }
+
+  private updateMultiplayerPlayers(
+    players: readonly ConnectedPlayer[],
+    ownSessionId: string,
+  ): void {
+    if (ownSessionId !== "") {
+      const own = players.find((player) => player.sessionId === ownSessionId);
+      if (own !== undefined) {
+        const firstSnapshot = this.networkSpawnSession !== ownSessionId;
+        const respawned = this.networkPlayerDead && !own.state.dead;
+        if (firstSnapshot || respawned) {
+          this.player.setPosition(own.state.x, own.state.y);
+          const body = this.player.body;
+          if (body instanceof Phaser.Physics.Arcade.Body) body.reset(own.state.x, own.state.y);
+          this.networkSpawnSession = ownSessionId;
+        }
+        this.combatState.applyServerHealth(own.state.hp, own.state.maxHp);
+        this.networkPlayerDead = own.state.dead;
+        if (respawned && this.currentRegion !== "lowharbor") {
+          this.hud.showNotice("You wake at your own cottage, with your belongings intact.");
+        }
+      }
+    } else {
+      this.networkSpawnSession = null;
+      this.networkPlayerDead = false;
+    }
+
+    const seen = new Set<string>();
+    for (const connected of players) {
+      if (connected.sessionId === ownSessionId || connected.state.region !== "mossvale") continue;
+      seen.add(connected.sessionId);
+      let remote = this.remotePlayers.get(connected.sessionId);
+      if (remote === undefined) {
+        const appearance = isPlayerAppearanceId(connected.state.appearanceId)
+          ? connected.state.appearanceId
+          : DEFAULT_APPEARANCE_ID;
+        const sprite = new TemporaryExplorer(this, connected.state.x, connected.state.y, appearance);
+        const body = sprite.body;
+        if (body instanceof Phaser.Physics.Arcade.Body) {
+          body.enable = false;
+          body.setVelocity(0, 0);
+        }
+        const label = this.add.text(connected.state.x, connected.state.y - 57, connected.state.name, {
+          fontFamily: "Georgia, serif", fontSize: "10px", color: "#f4e5c5",
+          stroke: "#172720", strokeThickness: 3,
+        }).setOrigin(0.5, 1).setDepth(connected.state.y + 60);
+        remote = { sprite, label, snapshot: connected.state, stepTimerMs: 0 };
+        this.remotePlayers.set(connected.sessionId, remote);
+      } else {
+        remote.snapshot = connected.state;
+        remote.label.setText(connected.state.name);
+      }
+    }
+
+    for (const [sessionId, remote] of this.remotePlayers) {
+      if (seen.has(sessionId)) continue;
+      remote.sprite.destroy();
+      remote.label.destroy();
+      this.remotePlayers.delete(sessionId);
+    }
+  }
+
+  private multiplayerJoinOptions(): {
+    readonly homeSpawn: { readonly x: number; readonly y: number };
+    readonly maxHp: number;
+    readonly hp: number;
+    readonly weaponId: import("../systems/WeaponDefinitions").WeaponId;
+    readonly equippedCapeId: CapeId | null;
+  } {
+    const combat = this.combatState.getSnapshot();
+    return {
+      homeSpawn: { x: this.world.houseDoor.x, y: this.world.houseDoor.y + 24 },
+      maxHp: combat.maxHp,
+      hp: combat.hp,
+      weaponId: combat.equippedWeaponId,
+      equippedCapeId: this.equippedCapeId,
+    };
+  }
+
+  private updateRemotePlayerPresentation(time: number, delta: number): void {
+    const blend = 1 - Math.exp(-delta / 70);
+    for (const remote of this.remotePlayers.values()) {
+      remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, blend);
+      remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, blend);
+      remote.sprite.showPose(remote.snapshot.facing, remote.snapshot.moving, false, time);
+      remote.label.setPosition(remote.sprite.x, remote.sprite.y - 56).setDepth(remote.sprite.y + 60);
+      if (!remote.snapshot.moving) {
+        remote.stepTimerMs = Math.min(remote.stepTimerMs, 130);
+        continue;
+      }
+      remote.stepTimerMs -= delta;
+      if (remote.stepTimerMs <= 0) {
+        const distance = Phaser.Math.Distance.Between(
+          this.player.x,
+          this.player.y,
+          remote.sprite.x,
+          remote.sprite.y,
+        );
+        const volume = Phaser.Math.Clamp(1 - distance / 440, 0, 0.32);
+        this.gameAudio.playFootstep(getMossvaleSurfaceAt(remote.sprite.x, remote.sprite.y), false, volume);
+        remote.stepTimerMs = 365;
+      }
+    }
+  }
+
   private createStoryClueProp(
     key: string,
     x: number,
     y: number,
-    variant: "folio" | "marker",
+    variant: "folio" | "marker" | "whetstone",
   ): { x: number; y: number } {
     createPixelTexture(this, key, 16, 16, (ctx) => {
       if (variant === "folio") {
@@ -1192,6 +1980,20 @@ export class FoundationScene extends Phaser.Scene {
         ctx.fillRect(5, 3, 5, 2);
         ctx.fillStyle = "#d9b359";
         ctx.fillRect(7, 8, 2, 2);
+        return;
+      }
+
+      if (variant === "whetstone") {
+        ctx.fillStyle = "rgba(24, 34, 28, 0.45)";
+        ctx.fillRect(2, 12, 12, 3);
+        ctx.fillStyle = "#353f45";
+        ctx.fillRect(3, 6, 10, 6);
+        ctx.fillStyle = "#76868c";
+        ctx.fillRect(4, 5, 8, 5);
+        ctx.fillStyle = "#c2d2cc";
+        ctx.fillRect(5, 6, 5, 1);
+        ctx.fillStyle = "#8f6240";
+        ctx.fillRect(11, 8, 3, 2);
         return;
       }
 
@@ -1211,23 +2013,232 @@ export class FoundationScene extends Phaser.Scene {
     return { x, y };
   }
 
+  private restoreStorageChests(records: readonly StoredChestData[]): void {
+    for (const record of records) {
+      if (record.location !== "world") continue;
+      const chest = this.createStorageChest(record);
+      this.storageChests.push(chest);
+      this.interactions.addTarget(chest.interaction);
+    }
+  }
+
+  private createStorageChest(record: StoredChestData): RuntimeStorageChest {
+    const inventory = new Inventory(STORAGE_CHEST_CAPACITY);
+    inventory.restore(record.slots);
+    const sprite = this.add.image(record.x, record.y, "storage-chest-closed")
+      .setOrigin(0.5, 1)
+      .setScale(0.09)
+      .setDepth(record.y);
+    const blocker = this.add.rectangle(record.x, record.y - 6, 28, 12, 0, 0).setVisible(false);
+    this.physics.add.existing(blocker, true);
+    this.world.blockers.add(blocker);
+    const chest: RuntimeStorageChest = {
+      ...record,
+      inventory,
+      sprite,
+      blocker,
+      interaction: {
+        position: { x: record.x, y: record.y },
+        action: "Open trail chest",
+        priority: 3,
+        interact: () => this.openStorageChest(chest),
+      },
+    };
+    return chest;
+  }
+
+  private openStorageChest(chest: RuntimeStorageChest): void {
+    chest.sprite.setTexture("storage-chest-open");
+    this.gameAudio.playContainer();
+    this.hud.openChestStorage(chest.inventory, () => {
+      if (chest.sprite.active) chest.sprite.setTexture("storage-chest-closed");
+      this.persistProgress();
+    }, () => {
+      if (this.equippedToolId !== "explorer_pick" ||
+        !this.inventory.getSnapshot().slots.some((slot) => slot?.itemId === "explorer_pick")) {
+        this.hud.showNotice("Equip your Ironwood Pickaxe before breaking this chest.");
+        return false;
+      }
+      const record: StoredChestData = {
+        id: chest.id,
+        x: chest.x,
+        y: chest.y,
+        slots: chest.inventory.getSnapshot().slots,
+        location: "carried",
+      };
+      const recovered = this.inventory.addInstance("storage_chest", chest.id, () => {
+        this.portableStorageChests = [...this.portableStorageChests, record];
+        this.interactions.removeTarget(chest.interaction);
+        this.world.blockers.remove(chest.blocker, true, true);
+        chest.sprite.destroy();
+        const chestIndex = this.storageChests.indexOf(chest);
+        if (chestIndex >= 0) this.storageChests.splice(chestIndex, 1);
+      });
+      if (!recovered.ok) {
+        this.hud.showNotice(recovered.reason === "full"
+          ? "Your pack is full. The chest remains safely in place."
+          : "This chest is already carried in your pack.");
+        return false;
+      }
+      this.gameAudio.playMine();
+      this.gameAudio.playContainer();
+      this.hud.showNotice("Chest recovered with every stored item intact.");
+      return true;
+    });
+  }
+
+  private beginChestPlacement(slotIndex: number): void {
+    if (this.chestPlacementPreview !== null) this.cancelChestPlacement();
+    if (this.storageChests.length >= MAX_PLACED_STORAGE_CHESTS) {
+      this.hud.showNotice(`You can place up to ${MAX_PLACED_STORAGE_CHESTS} trail chests.`);
+      return;
+    }
+    const stack = this.inventory.getSnapshot().slots[slotIndex];
+    if (stack?.itemId !== "storage_chest") return;
+    const marker = this.add.rectangle(0, 0, 28, 12, 0x7dda9d, 0.25)
+      .setStrokeStyle(2, 0x9bebb3, 0.9)
+      .setDepth(2);
+    const sprite = this.add.image(0, 0, "storage-chest-closed")
+      .setOrigin(0.5, 1)
+      .setScale(0.09)
+      .setAlpha(0.58)
+      .setDepth(3);
+    this.chestPlacementPreview = { slotIndex, sprite, marker, x: 0, y: 0, valid: false };
+    this.hud.setChestPlacementActive(true);
+    this.updateChestPlacementPreview(this.input.activePointer);
+    this.hud.showNotice("Place the chest on clear ground with a click. Press Esc to cancel.");
+  }
+
+  private updateChestPlacementPreview(pointer: Phaser.Input.Pointer): void {
+    const preview = this.chestPlacementPreview;
+    if (preview === null) return;
+    const worldPointer = pointer.positionToCamera(this.cameras.main);
+    if (!(worldPointer instanceof Phaser.Math.Vector2)) return;
+    const x = Math.round(worldPointer.x / 16) * 16;
+    const y = Math.round(worldPointer.y / 16) * 16;
+    preview.x = x;
+    preview.y = y;
+    preview.valid = this.isValidChestPlacement(x, y);
+    preview.marker.setPosition(x, y - 6)
+      .setFillStyle(preview.valid ? 0x7dda9d : 0xf06d67, 0.25)
+      .setStrokeStyle(2, preview.valid ? 0x9bebb3 : 0xff9e8d, 0.9)
+      .setDepth(y - 2);
+    preview.sprite.setPosition(x, y).setDepth(y + 1)
+      .setTint(preview.valid ? 0xffffff : 0xff7777)
+      .setAlpha(preview.valid ? 0.58 : 0.36);
+  }
+
+  private isValidChestPlacement(x: number, y: number): boolean {
+    const footprint = new Phaser.Geom.Rectangle(x - 14, y - 12, 28, 12);
+    if (footprint.left < 0 || footprint.right > this.world.width || footprint.top < 0 || footprint.bottom > this.world.height) return false;
+    if (Phaser.Math.Distance.Between(x, y - 6, this.player.x, this.player.y) < 20) return false;
+    for (const remote of this.remotePlayers.values()) {
+      if (Phaser.Math.Distance.Between(x, y - 6, remote.sprite.x, remote.sprite.y) < 20) return false;
+    }
+    const bodies = this.physics.world.staticBodies.entries;
+    if (bodies.some((body) => body.enable && !body.checkCollision.none &&
+      Phaser.Geom.Intersects.RectangleToRectangle(
+        footprint,
+        new Phaser.Geom.Rectangle(body.x, body.y, body.width, body.height),
+      ))) {
+      return false;
+    }
+    return !this.storageChests.some((chest) =>
+      Math.abs(chest.x - x) < 28 && Math.abs(chest.y - y) < 12);
+  }
+
+  private readonly handleChestPlacementPointerDown = (pointer: Phaser.Input.Pointer): void => {
+    const preview = this.chestPlacementPreview;
+    if (preview === null) return;
+    if (pointer.rightButtonDown()) {
+      this.cancelChestPlacement();
+      return;
+    }
+    if (!pointer.leftButtonDown()) return;
+    this.updateChestPlacementPreview(pointer);
+    if (!preview.valid) {
+      this.hud.showNotice("That spot is blocked. Choose open ground for the chest.");
+      return;
+    }
+    const stack = this.inventory.getSnapshot().slots[preview.slotIndex];
+    if (stack?.itemId !== "storage_chest") {
+      this.hud.showNotice("The chest is no longer in that inventory slot.");
+      this.cancelChestPlacement();
+      return;
+    }
+    const carriedRecord = stack.instanceId === undefined
+      ? undefined
+      : this.portableStorageChests.find((record) => record.id === stack.instanceId);
+    if (stack.instanceId !== undefined && carriedRecord === undefined) {
+      this.hud.showNotice("This chest's saved contents could not be found; it has been left in your pack.");
+      this.cancelChestPlacement();
+      return;
+    }
+    const id = carriedRecord?.id ?? `chest-${globalThis.crypto.randomUUID().replace(/-/g, "")}`;
+    const chest = this.createStorageChest({
+      ...(carriedRecord ?? { id, x: preview.x, y: preview.y, slots: [] }),
+      id,
+      x: preview.x,
+      y: preview.y,
+      location: "world",
+    });
+    this.storageChests.push(chest);
+    this.interactions.addTarget(chest.interaction);
+    if (carriedRecord !== undefined) {
+      this.portableStorageChests = this.portableStorageChests.filter((record) => record.id !== id);
+    }
+    const removed = stack.instanceId === undefined
+      ? this.inventory.removeFromSlot(preview.slotIndex, 1)
+      : { ok: this.inventory.removeInstance("storage_chest", stack.instanceId) };
+    if (!removed.ok) {
+      this.interactions.removeTarget(chest.interaction);
+      this.storageChests.pop();
+      chest.sprite.destroy();
+      chest.blocker.destroy();
+      if (carriedRecord !== undefined) this.portableStorageChests.push(carriedRecord);
+      this.hud.showNotice("The chest could not be placed because its inventory item changed.");
+      this.cancelChestPlacement();
+      return;
+    }
+    this.cancelChestPlacement();
+    this.gameAudio.playContainer();
+    this.persistProgress();
+    this.hud.showNotice("Trail chest placed. Its 24 storage slots are saved with your world.");
+  };
+
+  private cancelChestPlacement(): void {
+    const preview = this.chestPlacementPreview;
+    if (preview === null) return;
+    this.chestPlacementPreview = null;
+    preview.sprite.destroy();
+    preview.marker.destroy();
+    this.hud?.setChestPlacementActive(false);
+  }
+
   private persistProgress(): void {
     if (this.profile === null || !this.inventory || !this.combatState) {
       return;
     }
 
     const combatSnap = this.combatState.getSnapshot();
+    const inventorySnapshot = this.inventory.getSnapshot();
     saveGame(window.localStorage, {
       version: 1,
       profile: this.profile,
       storyEvents: this.storyChapter.getEvents(),
-      inventoryStacks: this.inventory.getSnapshot().stacks,
+      inventoryStacks: inventorySnapshot.stacks,
+      inventorySlots: inventorySnapshot.slots,
       equippedWeaponId: combatSnap.equippedWeaponId,
+      weaponMastery: combatSnap.weaponMastery,
+      equippedCapeId: this.equippedCapeId,
+      ownedCapeIds: this.ownedCapeIds,
+      ownedAppearanceIds: this.ownedAppearanceIds,
+      equippedToolId: this.equippedToolId,
       hp: combatSnap.hp,
       maxHp: combatSnap.maxHp,
       openedCaches: Array.from(this.openedCaches),
       waystoneInspected: this.waystoneInspected,
-      unlockedRegions: ["mossvale", "whispering_hollow"],
+      unlockedRegions: ["mossvale", "whispering_hollow", "merebridge_ward", ...(this.storyChapter.hasEvent("defeated-hollow-chief") ? ["echoing_depths" as const] : []), ...(this.storyChapter.hasEvent("heard-lowharbor-invitation") ? ["lowharbor" as const] : [])],
       currentRegion: this.currentRegion,
       playerPosition: {
         x: Math.round(this.player.x),
@@ -1236,16 +2247,44 @@ export class FoundationScene extends Phaser.Scene {
       timeMinutes: this.environment.currentMinutes,
       houseFurniture: this.houseFurniture,
       unlockedFurniture: this.unlockedFurniture,
+      coins: this.wallet.getSnapshot().balance,
+      claimedRewardIds: this.wallet.claimedRewardIds,
+      storageChests: [
+        ...this.storageChests.map((chest) => ({
+          id: chest.id,
+          x: chest.x,
+          y: chest.y,
+          slots: chest.inventory.getSnapshot().slots,
+          location: "world" as const,
+        })),
+        ...this.houseStorageChests,
+        ...this.portableStorageChests,
+      ],
     });
   }
 
   private readonly handleNewGame = (): void => {
+    const accepted = window.confirm(
+      "Start a new character? This replaces your existing Mossvale progress, including inventory, equipment, quests, and house furnishings.",
+    );
+    if (!accepted) return;
+    this.hud?.closeMainMenu();
     clearSaveGame(window.localStorage);
     window.sessionStorage.removeItem(CHARACTER_PROFILE_STORAGE_KEY);
     window.location.reload();
   };
 
   private handleShutdown(): void {
+    this.hud?.closeChestStorage(false);
+    this.cancelChestPlacement();
+    this.copperLadle?.close();
+    this.multiplayer?.dispose();
+    this.multiplayerPanel?.destroy();
+    this.remotePlayers.forEach((remote) => {
+      remote.sprite.destroy();
+      remote.label.destroy();
+    });
+    this.remotePlayers.clear();
     this.persistProgress();
     this.autosaveTimer?.remove(false);
     this.storyUnsubscribe?.();
@@ -1256,7 +2295,10 @@ export class FoundationScene extends Phaser.Scene {
     this.envUnsubscribe = null;
     this.inventoryUnsubscribe?.();
     this.inventoryUnsubscribe = null;
+    this.walletUnsubscribe?.();
+    this.walletUnsubscribe = null;
     this.combat.destroy();
+    this.chatter.destroy();
     this.weatherOverlay.destroy();
     this.introTimer?.remove(false);
     this.input.off(
@@ -1270,6 +2312,8 @@ export class FoundationScene extends Phaser.Scene {
       this,
     );
     this.input.keyboard?.off("keydown", this.handleAudioGesture, this);
+    this.input.off(Phaser.Input.Events.POINTER_MOVE, this.updateChestPlacementPreview, this);
+    this.input.off(Phaser.Input.Events.POINTER_DOWN, this.handleChestPlacementPointerDown, this);
     this.input.keyboard?.off(
       "keydown",
       this.handleIntroductionKeydown,

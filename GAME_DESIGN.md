@@ -20,9 +20,11 @@ programming game.
 
 ## Narrative direction
 
-The setting, principal characters, and proposed first adventure are described
-in [STORY_BIBLE.md](./STORY_BIBLE.md). The first chapter is now implemented as
-a local, scene-session story slice; its events are not synchronized or saved.
+The setting and implemented story arcs are described in
+[STORY_BIBLE.md](./STORY_BIBLE.md). Chapters 1–7 are playable in the local
+client and their event flags are saved with the existing v1 browser save. The
+Lowharbor Reach arc begins after Chapter 3 and is independent of the valley's
+surveyor fold. Multiplayer quest synchronization remains unimplemented.
 
 ## Gameplay pillars
 
@@ -66,6 +68,14 @@ exploration and different play styles.
 slots, progression speed, and how character appearance is customized. Avoid
 committing to a progression schema before a playable prototype can inform it.
 
+**Current prototype:** the player can equip data-defined weapons and two
+animated cosmetic capes. Cape and weapon choices are stored compatibly with
+existing local saves. Weapon profiles vary in range, timing, attack movement,
+knockback, and attack-only choreography. The eight pack swords use per-weapon
+grips, runtime attack arcs, trails, and swing cues; the held sprite is hidden
+outside attacks. The source sheets provide 32×32 weapon frames, not full
+weapon-specific character animations.
+
 ## Exploration
 
 The world should invite discovery across locations such as forests, caves,
@@ -84,6 +94,13 @@ adventure rather than become a barrier to playing with friends.
 **Not finalized:** recipe discovery, resource respawn, crafting stations,
 trade-offs, item rarity, and the size or constraints of inventories.
 
+**Current prototype:** gathering, Bram's material-and-currency shop, and
+workshop recipes are playable. All eight pack weapons now appear in Bram's
+weapon rack with their existing story gates and material costs; their matching
+workshop recipes remain an alternate crafting route. Recipe visibility follows
+the existing story events. Other additions include a quick tonic and two
+cosmetic capes.
+
 ## Combat
 
 Enemies, bosses, and occasional player conflict are part of the intended
@@ -93,6 +110,15 @@ leaving room for meaningful challenges.
 **Not finalized:** combat pace, input model, PvP rules and opt-in boundaries,
 death consequences, difficulty, and rewards. PvP must not be assumed to be
 always enabled.
+
+**Current prototype:** weapon profiles drive distinct body motions, held-weapon
+choreography, hit timing, and impact strength. This is local client combat;
+equipment is not yet part of the server's shared-player contract. Each weapon
+also has a distinct G skill with its own recovery and combat effect. Successful
+hits and defeats build per-weapon mastery, which modestly improves skill damage
+and cooldowns; that progression is stored as an optional v1 save field so older
+saves continue to load. Mastery is a prototype progression layer and remains
+subject to balance review.
 
 ## NPCs and quests
 

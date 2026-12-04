@@ -3,6 +3,8 @@ export interface AudioSettings {
   readonly musicVolume: number;
   readonly sfxEnabled: boolean;
   readonly sfxVolume: number;
+  readonly ambientEnabled: boolean;
+  readonly ambientVolume: number;
 }
 
 export const AUDIO_SETTINGS_STORAGE_KEY = "qlab.audio-settings";
@@ -12,6 +14,8 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   musicVolume: 0.3,
   sfxEnabled: true,
   sfxVolume: 0.7,
+  ambientEnabled: true,
+  ambientVolume: 0.48,
 };
 
 function clampVolume(value: unknown, fallback: number): number {
@@ -53,6 +57,11 @@ export function loadAudioSettings(
           ? record.sfxEnabled
           : DEFAULT_AUDIO_SETTINGS.sfxEnabled,
       sfxVolume: clampVolume(record.sfxVolume, DEFAULT_AUDIO_SETTINGS.sfxVolume),
+      ambientEnabled:
+        typeof record.ambientEnabled === "boolean"
+          ? record.ambientEnabled
+          : DEFAULT_AUDIO_SETTINGS.ambientEnabled,
+      ambientVolume: clampVolume(record.ambientVolume, DEFAULT_AUDIO_SETTINGS.ambientVolume),
     };
   } catch {
     return DEFAULT_AUDIO_SETTINGS;
@@ -82,6 +91,14 @@ export function saveAudioSettings(
       patch.sfxVolume !== undefined
         ? clampVolume(patch.sfxVolume, current.sfxVolume)
         : current.sfxVolume,
+    ambientEnabled:
+      typeof patch.ambientEnabled === "boolean"
+        ? patch.ambientEnabled
+        : current.ambientEnabled,
+    ambientVolume:
+      patch.ambientVolume !== undefined
+        ? clampVolume(patch.ambientVolume, current.ambientVolume)
+        : current.ambientVolume,
   };
 
   if (storage !== null && storage !== undefined) {

@@ -10,17 +10,24 @@ import {
   type CharacterProfile,
 } from "../systems/CharacterProfile";
 import { CombatController } from "../systems/CombatController";
+import { FootstepEffects } from "../systems/FootstepEffects";
 import { PlayerCombatState } from "../systems/CombatMath";
+import { CurrencyWallet } from "../systems/EconomySystem";
+import type { CapeId } from "../systems/CosmeticDefinitions";
 import { EnvironmentMotion } from "../systems/EnvironmentMotion";
 import { GatheringSystem, type GatherableResource } from "../systems/GatheringSystem";
 import { InteractionSystem } from "../systems/InteractionSystem";
 import { Inventory } from "../systems/Inventory";
+import { getItemDefinition, type ItemId } from "../systems/ItemDefinitions";
 import { PlayerMovement } from "../systems/PlayerMovement";
 import { StoryChapter } from "../systems/StoryChapter";
 import { WorldEnvironmentSystem } from "../systems/WorldEnvironmentSystem";
 import { GameHud } from "../ui/GameHud";
 import { WeatherOverlay } from "../world/WeatherOverlay";
+import { EchoingDepthsScene } from "./EchoingDepthsScene";
+import type { RegionId } from "../systems/SaveSystem";
 import { createPixelTexture } from "../world/pixelArt";
+import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 
 export interface WhisperingHollowLaunchData {
   readonly hud: GameHud;
@@ -28,12 +35,17 @@ export interface WhisperingHollowLaunchData {
   readonly soundtrack?: SoundtrackController;
   readonly profile: CharacterProfile;
   readonly inventory: Inventory;
+  readonly wallet: CurrencyWallet;
+  readonly openedCaches: Set<string>;
   readonly combatState: PlayerCombatState;
+  readonly getEquippedCapeId: () => CapeId | null;
   readonly storyChapter: StoryChapter;
   readonly environment: WorldEnvironmentSystem;
   readonly onUnlockCrystalLantern: () => void;
   readonly onSave: () => void;
   readonly onLeaveToMossvale: () => void;
+  readonly onRegionChanged: (region: RegionId) => void;
+  readonly startInEchoingDepths?: boolean;
 }
 
 function isLaunchData(value: unknown): value is WhisperingHollowLaunchData {
@@ -43,6 +55,14 @@ function isLaunchData(value: unknown): value is WhisperingHollowLaunchData {
     "hud" in value &&
     value.hud instanceof GameHud &&
     "profile" in value &&
+    "wallet" in value &&
+    value.wallet instanceof CurrencyWallet &&
+    "storyChapter" in value &&
+    value.storyChapter instanceof StoryChapter &&
+    "onRegionChanged" in value &&
+    typeof value.onRegionChanged === "function" &&
+    "openedCaches" in value &&
+    value.openedCaches instanceof Set &&
     isCharacterProfile(value.profile)
   );
 }
@@ -63,15 +83,11 @@ export class WhisperingHollowScene extends Phaser.Scene {
   private weatherOverlay!: WeatherOverlay;
   private motion!: EnvironmentMotion;
   private enemies: EnemyEntity[] = [];
+  private footstepEffects!: FootstepEffects;
   private transitioning = false;
-  private cairnInspected = false;
   private bossDefeatedRecorded = false;
   private gromtharChallenged = false;
   private gromtharMidBeatShown = false;
-  private northernCacheOpened = false;
-  private easternCacheOpened = false;
-  private bossHoardOpened = false;
-  private ivoCampSearched = false;
 
   constructor() {
     super(WhisperingHollowScene.KEY);
@@ -84,11 +100,14 @@ export class WhisperingHollowScene extends Phaser.Scene {
 
     this.launchData = data;
     this.transitioning = false;
+    this.bossDefeatedRecorded = data.storyChapter.hasEvent("defeated-hollow-chief");
+    this.gromtharChallenged = this.bossDefeatedRecorded;
     this.createGround();
 
     const blockers = this.physics.add.staticGroup();
     this.motion = new EnvironmentMotion();
     this.buildEnvironment(blockers);
+    this.createDepthsGate();
 
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
@@ -98,6 +117,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
       420,
       data.profile.appearanceId,
     );
+    this.player.setEquipment(data.combatState.weaponId, data.getEquippedCapeId());
     this.playerNameplate = new CharacterNameplate(
       this,
       this.player,
@@ -113,6 +133,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
     camera.fadeIn(240, 23, 39, 32);
 
     this.movement = new PlayerMovement(this, this.player);
+    this.footstepEffects = new FootstepEffects(this);
     this.weatherOverlay = new WeatherOverlay(this);
 
     const gatherNodes = this.createGatherNodes();
@@ -133,15 +154,30 @@ export class WhisperingHollowScene extends Phaser.Scene {
       },
     );
 
-    this.enemies = [
-      new EnemyEntity(this, { id: "hollow-raider-1", kind: "orc_raider", x: 470, y: 410 }),
-      new EnemyEntity(this, { id: "hollow-rogue-1", kind: "orc_rogue", x: 640, y: 245 }),
-      new EnemyEntity(this, { id: "hollow-raider-2", kind: "orc_raider", x: 760, y: 470 }),
-      new EnemyEntity(this, { id: "hollow-mage-1", kind: "mage", x: 780, y: 295 }),
-      new EnemyEntity(this, { id: "hollow-mage-2", kind: "mage", x: 960, y: 510 }),
-      new EnemyEntity(this, { id: "hollow-warrior-1", kind: "orc_warrior", x: 1080, y: 390 }),
-      new EnemyEntity(this, { id: "hollow-boss-gromthar", kind: "hollow_overlord", x: 1040, y: 645 }),
+    const enemySpawns: EnemySpawnPoint[] = [
+      { id: "hollow-raider-1", kind: "orc_raider", x: 470, y: 410 },
+      { id: "hollow-rogue-1", kind: "orc_rogue", x: 640, y: 245 },
+      { id: "hollow-raider-2", kind: "orc_raider", x: 760, y: 470 },
+      { id: "hollow-mage-1", kind: "mage", x: 780, y: 295 },
+      { id: "hollow-mage-2", kind: "mage", x: 960, y: 510 },
+      { id: "hollow-warrior-1", kind: "orc_warrior", x: 1080, y: 390 },
+      { id: "hollow-boss-gromthar", kind: "hollow_overlord", x: 1040, y: 645 },
     ];
+    if (
+      data.storyChapter.hasEvent("heard-counterweight-plan") &&
+      !data.storyChapter.hasEvent("defeated-counterweight-sentinel")
+    ) {
+      enemySpawns.push({ id: "hollow-counterweight-sentinel", kind: "warden", x: 1125, y: 545 });
+    }
+    this.enemies = enemySpawns.map((spawn) => new EnemyEntity(
+      this,
+      spawn,
+      false,
+      (cue, bossStyle) => data.gameAudio.playEnemyCue(cue, bossStyle),
+    ));
+    if (this.bossDefeatedRecorded) {
+      this.enemies.find((enemy) => enemy.spawn.id === "hollow-boss-gromthar")?.makeDormant();
+    }
     this.enemies.forEach((enemy) => this.physics.add.collider(enemy, blockers));
 
     this.combat = new CombatController(
@@ -158,8 +194,18 @@ export class WhisperingHollowScene extends Phaser.Scene {
         this.exitToMossvale();
         data.hud.showNotice("Tavi pulled you back from Whispering Hollow.");
       },
-      () => data.onSave(),
+      (enemy) => {
+        if (enemy.spawn.id === "hollow-counterweight-sentinel") {
+          data.storyChapter.record("defeated-counterweight-sentinel");
+          data.hud.showNotice("The sentinel's seal rings in tune. Return to the Echoing Cairn.");
+        }
+        data.onSave();
+      },
+      (enemy) => enemy.isRematch ? 0 : data.wallet.claimReward(`enemy:${enemy.spawn.id}`, enemy.archetype.rewardCoins)
+        ? enemy.archetype.rewardCoins
+        : 0,
     );
+    data.soundtrack?.setZone("whispering-hollow");
 
     this.interactions = new InteractionSystem(
       this,
@@ -183,6 +229,18 @@ export class WhisperingHollowScene extends Phaser.Scene {
           },
         },
         {
+          position: { x: 1040, y: 645 },
+          action: "Challenge Gromthar again",
+          priority: 4,
+          canInteract: () => this.bossDefeatedRecorded && !this.enemies.find((enemy) => enemy.spawn.id === "hollow-boss-gromthar")?.isAlive,
+          interact: () => {
+            const boss = this.enemies.find((enemy) => enemy.spawn.id === "hollow-boss-gromthar");
+            if (!boss?.startRematch()) return;
+            this.launchData.gameAudio.playCharacterVoice("boss");
+            this.launchData.hud.showNotice("Gromthar accepts a rematch. The Cairn and its first victory remain recorded; no rewards repeat.");
+          },
+        },
+        {
           position: { x: 980, y: 390 },
           action: "Inspect Echoing Cairn",
           priority: 3,
@@ -192,14 +250,12 @@ export class WhisperingHollowScene extends Phaser.Scene {
           position: { x: 560, y: 205 },
           action: "Open Northern Alcove Chest",
           priority: 2,
-          canInteract: () => !this.northernCacheOpened,
+          canInteract: () => !data.openedCaches.has("hollow-northern-cache"),
           interact: () => {
-            this.northernCacheOpened = true;
-            data.inventory.add("herbal_salve", 2);
-            data.inventory.add("bone_shard", 2);
-            data.gameAudio.playUiConfirm();
-            data.hud.showNotice("Northern Alcove: +2 Herbal Salve, +2 Bone Shard");
-            data.onSave();
+            this.claimCache("hollow-northern-cache", [
+              { itemId: "herbal_salve", quantity: 2 },
+              { itemId: "bone_shard", quantity: 2 },
+            ], "Northern Alcove");
           },
         },
         {
@@ -222,20 +278,18 @@ export class WhisperingHollowScene extends Phaser.Scene {
           action: "Open Ravager's Crystal Cache",
           priority: 2,
           canInteract: () => {
-            if (this.easternCacheOpened) {
+            if (data.openedCaches.has("hollow-eastern-cache")) {
               return false;
             }
             const ravager = this.enemies.find((e) => e.spawn.id === "hollow-warrior-1");
             return ravager === undefined || !ravager.isAlive;
           },
           interact: () => {
-            this.easternCacheOpened = true;
-            data.inventory.add("creek_crystal", 2);
-            data.inventory.add("raw_meat", 1);
-            data.inventory.add("herbal_salve", 1);
-            data.gameAudio.playPickup();
-            data.hud.showNotice("Ravager Cache: +2 River Quartz, +1 Hunter's Cut, +1 Herbal Salve");
-            data.onSave();
+            this.claimCache("hollow-eastern-cache", [
+              { itemId: "creek_crystal", quantity: 2 },
+              { itemId: "raw_meat", quantity: 1 },
+              { itemId: "herbal_salve", quantity: 1 },
+            ], "Ravager Cache");
           },
         },
         {
@@ -243,19 +297,29 @@ export class WhisperingHollowScene extends Phaser.Scene {
           action: "Open Chief's Hoard",
           priority: 2,
           canInteract: () => {
-            if (this.bossHoardOpened) {
+            if (data.openedCaches.has("hollow-boss-hoard")) {
               return false;
             }
             const boss = this.enemies.find((e) => e.spawn.id === "hollow-boss-gromthar");
             return boss === undefined || !boss.isAlive;
           },
           interact: () => {
-            this.bossHoardOpened = true;
-            data.inventory.add("creek_crystal", 3);
-            data.inventory.add("spiced_skewer", 2);
-            data.gameAudio.playPickup();
-            data.hud.showNotice("Chief's Hoard: +3 River Quartz, +2 Spiced Hunter Skewer");
-            data.onSave();
+            this.claimCache("hollow-boss-hoard", [
+              { itemId: "creek_crystal", quantity: 3 },
+              { itemId: "spiced_skewer", quantity: 2 },
+            ], "Chief's Hoard");
+          },
+        },
+        {
+          position: { x: 1190, y: 265 },
+          action: "Approach the eastern passage",
+          priority: 3,
+          interact: () => {
+            if (!data.storyChapter.hasEvent("defeated-hollow-chief")) {
+              data.hud.showNotice("The sealed passage only answers after Gromthar's challenge.");
+              return;
+            }
+            this.enterEchoingDepths();
           },
         },
         {
@@ -263,8 +327,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
           action: "Inspect Cold Campfire",
           priority: 2,
           interact: () => {
-            const firstSearch = !this.ivoCampSearched;
-            this.ivoCampSearched = true;
+            const firstSearch = !data.storyChapter.hasEvent("searched-ivo-camp");
             this.launchData.hud.showDialogue(
               "Surveyor's Cold Campfire",
               [
@@ -273,7 +336,13 @@ export class WhisperingHollowScene extends Phaser.Scene {
               ],
               () => {
                 if (firstSearch) {
-                  this.launchData.inventory.add("herbal_salve", 1);
+                  if (!this.launchData.inventory.addMany(
+                    [{ itemId: "herbal_salve", quantity: 1 }],
+                    () => this.launchData.storyChapter.record("searched-ivo-camp"),
+                  )) {
+                    this.launchData.hud.showNotice("Your pack is full. The salve is still tucked under the slate.");
+                    return;
+                  }
                   this.launchData.gameAudio.playPickup();
                   this.launchData.hud.showNotice(
                     "Found Ivo's spare Herbal Salve (+1 Herbal Salve)",
@@ -305,6 +374,9 @@ export class WhisperingHollowScene extends Phaser.Scene {
     data.onSave();
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
+    if (data.startInEchoingDepths && data.storyChapter.hasEvent("defeated-hollow-chief")) {
+      this.time.delayedCall(0, () => this.enterEchoingDepths());
+    }
   }
 
   override update(time: number, delta: number): void {
@@ -322,11 +394,20 @@ export class WhisperingHollowScene extends Phaser.Scene {
     if (!this.combat.isKnockbackActive) {
       this.movement.update(time);
     }
+    this.player.setEquipment(this.launchData.combatState.weaponId, this.launchData.getEquippedCapeId());
     const onHollowStone =
       (this.player.x >= 864 && this.player.x <= 1088 && this.player.y >= 288 && this.player.y <= 464) ||
       (this.player.x >= 512 && this.player.x <= 608 && this.player.y >= 160 && this.player.y <= 224);
     this.launchData.gameAudio.updateFootsteps(
       delta,
+      this.movement.isMoving && !this.combat.isKnockbackActive,
+      this.movement.isSprinting,
+      onHollowStone ? "stone" : "grass",
+    );
+    this.footstepEffects.update(
+      delta,
+      this.player.x,
+      this.player.y,
       this.movement.isMoving && !this.combat.isKnockbackActive,
       this.movement.isSprinting,
       onHollowStone ? "stone" : "grass",
@@ -345,9 +426,10 @@ export class WhisperingHollowScene extends Phaser.Scene {
       if (inputEnabled && !this.gromtharChallenged && distToBoss <= 215) {
         this.gromtharChallenged = true;
         this.launchData.hud.setInteractionPrompt(null);
+        let speakAfterIntroduction = false;
         if (!this.launchData.storyChapter.hasEvent("encountered-boss-gromthar")) {
           this.launchData.storyChapter.record("encountered-boss-gromthar");
-          this.launchData.gameAudio.playCharacterVoice("boss");
+          speakAfterIntroduction = true;
           this.launchData.onSave();
         }
         this.launchData.hud.showDialogue(
@@ -356,7 +438,9 @@ export class WhisperingHollowScene extends Phaser.Scene {
             "Halt, bridge-walker. I know the stamp on Mossvale ironwood—your smith's picks chipped the southern counterweight.",
             "Every shard you take shakes the Echoing Cairn above our dead. You will not lay a hand on this stone!",
           ],
-          () => {},
+          () => {
+            if (speakAfterIntroduction) this.launchData.gameAudio.playCharacterVoice("boss");
+          },
         );
       } else if (!this.gromtharMidBeatShown && boss.currentHp <= boss.maxHp * 0.5) {
         this.gromtharMidBeatShown = true;
@@ -385,7 +469,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
     const encounterZone = this.combat.activeEncounterZone;
     this.launchData.soundtrack?.setCombatEncounter(
       encounterZone !== null,
-      encounterZone ?? "combat",
+      encounterZone === null ? "combat" : "hollow-combat",
     );
     this.interactions.update();
 
@@ -400,6 +484,8 @@ export class WhisperingHollowScene extends Phaser.Scene {
       return;
     }
     this.transitioning = true;
+    this.launchData.onRegionChanged("mossvale");
+    this.launchData.gameAudio.playDoor();
     this.launchData.soundtrack?.setCombatEncounter(false);
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
@@ -410,6 +496,38 @@ export class WhisperingHollowScene extends Phaser.Scene {
         this.launchData.onLeaveToMossvale();
       }
     });
+  }
+
+  private enterEchoingDepths(): void {
+    if (this.transitioning || !this.launchData.storyChapter.hasEvent("defeated-hollow-chief")) return;
+    this.transitioning = true;
+    this.launchData.gameAudio.playDoor();
+    this.launchData.onRegionChanged("echoing_depths");
+    this.launchData.onSave();
+    this.movement.setEnabled(false);
+    this.interactions.setEnabled(false);
+    this.launchData.hud.setInteractionPrompt(null);
+    this.cameras.main.fadeOut(240, 23, 32, 42, (_camera: unknown, progress: number) => {
+      if (progress < 1) return;
+      this.scene.launch(EchoingDepthsScene.KEY, {
+        ...this.launchData,
+        onReturnToHollow: () => this.returnFromEchoingDepths(),
+      });
+      this.scene.sleep();
+    });
+  }
+
+  private returnFromEchoingDepths(): void {
+    this.launchData.onRegionChanged("whispering_hollow");
+    this.player.setPosition(1145, 265);
+    const body = this.player.body;
+    if (body instanceof Phaser.Physics.Arcade.Body) body.reset(1145, 265);
+    this.transitioning = false;
+    this.scene.wake();
+    this.cameras.main.fadeIn(220, 23, 39, 32);
+    this.movement.setEnabled(true);
+    this.interactions.setEnabled(true);
+    this.launchData.onSave();
   }
 
   private readonly inspectEchoingCairn = (): void => {
@@ -426,13 +544,47 @@ export class WhisperingHollowScene extends Phaser.Scene {
       return;
     }
 
-    const firstCairnRead = !this.launchData.storyChapter.hasEvent(
-      "read-cairn-inscription",
-    );
+    if (
+      this.launchData.storyChapter.hasEvent("heard-counterweight-plan") &&
+      this.launchData.storyChapter.hasEvent("defeated-counterweight-sentinel") &&
+      !this.launchData.storyChapter.hasEvent("tuned-east-anchor")
+    ) {
+      const hasQuartz = this.launchData.inventory.getSnapshot().stacks.some(
+        (stack) => stack.itemId === "creek_crystal" && stack.quantity >= 1,
+      );
+      this.launchData.hud.showDialogue(
+        "Echoing Cairn · Second Measure",
+        hasQuartz
+          ? [
+              "The sentinel's seal fits a narrow groove beside Ivo's compass. The stone is holding a note, waiting for the missing pitch.",
+              "You set one River Quartz chip into the groove. The Cairn answers the Southern Ridge without a shudder; two clean tones carry across the Hollow.",
+            ]
+          : [
+              "The sentinel's seal fits a narrow groove beside Ivo's compass. The Cairn needs one River Quartz chip to match the Southern Ridge measure.",
+              "Bring a piece from the crystal seams or the Hollow caches, then try again.",
+            ],
+        () => {
+          if (!hasQuartz) {
+            this.launchData.hud.showNotice("Bring 1 River Quartz to tune the Cairn.");
+            return;
+          }
+          const consumed = this.launchData.inventory.remove("creek_crystal", 1);
+          if (!consumed.ok) return;
+          this.launchData.storyChapter.record("tuned-east-anchor");
+          this.emitCairnResonance();
+          this.launchData.gameAudio.playUiConfirm();
+          this.launchData.hud.showNotice("East anchor tuned (-1 River Quartz). Return to Noura with the measure.");
+          this.launchData.onSave();
+        },
+      );
+      return;
+    }
+
     this.launchData.storyChapter.record("read-cairn-inscription");
+    const cairnBalanced = this.launchData.storyChapter.hasEvent("balanced-echoing-cairn");
     this.launchData.hud.showDialogue(
       "Echoing Cairn",
-      this.cairnInspected
+      cairnBalanced
         ? [
             "Ivo's brass compass sits steady in the cairn's socket. With the Echoing Cairn balanced, the folded road between Mossvale and the Hollow settles into a calm rhythm.",
           ]
@@ -442,24 +594,44 @@ export class WhisperingHollowScene extends Phaser.Scene {
             "Return to Mossvale and speak with Tavi and Bram about what the Cairn remembers.",
           ],
       () => {
-        if (!this.cairnInspected || firstCairnRead) {
-          const reward = !this.cairnInspected;
-          this.cairnInspected = true;
+        if (!this.launchData.storyChapter.hasEvent("balanced-echoing-cairn")) {
+          if (!this.launchData.inventory.addMany(
+            [
+              { itemId: "bone_shard", quantity: 2 },
+              { itemId: "glowmoss", quantity: 2 },
+            ],
+            () => this.launchData.storyChapter.record("balanced-echoing-cairn"),
+          )) {
+            this.launchData.hud.showNotice("Your pack is full. Return to the Cairn with room to carry its recovered materials.");
+            return;
+          }
           this.emitCairnResonance();
           this.launchData.gameAudio.playUiConfirm();
-          if (reward) {
-            this.launchData.inventory.add("bone_shard", 2);
-            this.launchData.inventory.add("glowmoss", 2);
-            this.launchData.onUnlockCrystalLantern();
-            this.launchData.hud.showNotice(
-              "Cairn balanced! Unlocked Crystal Lantern (+2 Bone Shard, +2 Glowmoss)",
-            );
-          }
+          this.launchData.onUnlockCrystalLantern();
+          this.launchData.hud.showNotice(
+            "Cairn balanced! Unlocked Crystal Lantern (+2 Bone Shard, +2 Glowmoss)",
+          );
           this.launchData.onSave();
         }
       },
     );
   };
+
+  private claimCache(
+    id: string,
+    rewards: readonly { readonly itemId: ItemId; readonly quantity: number }[],
+    label: string,
+  ): void {
+    if (this.launchData.openedCaches.has(id)) return;
+    if (!this.launchData.inventory.addMany(rewards, () => this.launchData.openedCaches.add(id))) {
+      this.launchData.hud.showNotice("Your pack is full. The cache is still here; make room and try again.");
+      return;
+    }
+    this.launchData.gameAudio.playContainer();
+    this.launchData.gameAudio.playPickup();
+    this.launchData.hud.showNotice(`${label}: ${rewards.map((entry) => `+${entry.quantity} ${getItemDefinition(entry.itemId).name}`).join(", ")}`);
+    this.launchData.onSave();
+  }
 
   private createWarningMarkerProp(x: number, y: number): { x: number; y: number } {
     createPixelTexture(this, "hollow-warning-marker", 16, 18, (ctx) => {
@@ -510,6 +682,27 @@ export class WhisperingHollowScene extends Phaser.Scene {
         onComplete: () => ring.destroy(),
       });
     });
+  }
+
+  private createDepthsGate(): void {
+    const unlocked = this.launchData.storyChapter.hasEvent("defeated-hollow-chief");
+    const x = 1190;
+    const y = 265;
+    const arch = this.add.graphics().setDepth(y + 2);
+    arch.lineStyle(9, 0x534c3c, 1).strokeRoundedRect(x - 36, y - 48, 72, 96, 28);
+    arch.lineStyle(4, unlocked ? 0x83d6c2 : 0x9a8060, 0.95).strokeRoundedRect(x - 27, y - 39, 54, 78, 21);
+    arch.fillStyle(unlocked ? 0x4fb4a6 : 0x263733, unlocked ? 0.45 : 0.72).fillEllipse(x, y + 5, 44, 64);
+    const runes = this.add.text(x, y - 5, unlocked ? "✦" : "⌁", {
+      color: unlocked ? "#b9fff0" : "#9f8c67", fontFamily: "Georgia, serif", fontSize: "24px",
+      stroke: "#1a2925", strokeThickness: 3,
+    }).setOrigin(0.5).setDepth(y + 3);
+    if (unlocked) {
+      this.tweens.add({ targets: [arch, runes], alpha: 0.58, yoyo: true, repeat: -1, duration: 780 });
+    }
+    this.add.text(x, y + 56, "LOWER AQUifer", {
+      color: unlocked ? "#bfe6ce" : "#baa980", fontFamily: "Georgia, serif", fontSize: "8px",
+      fontStyle: "bold", stroke: "#172720", strokeThickness: 3,
+    }).setOrigin(0.5).setDepth(y + 4);
   }
 
   private createGround(): void {
@@ -867,22 +1060,34 @@ export class WhisperingHollowScene extends Phaser.Scene {
     ];
 
     trees.forEach(([x, y, kind]) => {
-      this.add
-        .image(x, y, `mossvale-tree-${kind}-base`)
-        .setOrigin(0.5, 0.92)
-        .setTint(0xa6c4bc)
-        .setDepth(y);
-      const canopy = this.add
-        .image(x, y - 1.6, `mossvale-tree-${kind}-canopy`)
-        .setOrigin(0.5, 1)
-        .setTint(0x94c2b8)
-        .setDepth(y);
-      this.motion.addSway(canopy, {
-        phase: (x + y) * 0.01,
-        frequency: 0.45,
-        amplitudeX: 1.2,
-        amplitudeY: 0.5,
-      });
+      // Mix in two matching cool-toned Pixel Crawler trees at the forest rim.
+      // The remaining split canopy trees keep their established swaying motion.
+      const packFrame = kind === "pine" && x === 140 ? 0
+        : kind === "pine" && x === 1140 ? 1
+          : null;
+      if (packFrame !== null && this.textures.exists("pack-tree-model-02")) {
+        this.add.image(x, y, "pack-tree-model-02", packFrame)
+          .setOrigin(0.5, 0.94)
+          .setTint(0xa6c4bc)
+          .setDepth(y);
+      } else {
+        this.add
+          .image(x, y, `mossvale-tree-${kind}-base`)
+          .setOrigin(0.5, 0.92)
+          .setTint(0xa6c4bc)
+          .setDepth(y);
+        const canopy = this.add
+          .image(x, y - 1.6, `mossvale-tree-${kind}-canopy`)
+          .setOrigin(0.5, 1)
+          .setTint(0x94c2b8)
+          .setDepth(y);
+        this.motion.addSway(canopy, {
+          phase: (x + y) * 0.01,
+          frequency: 0.45,
+          amplitudeX: 1.2,
+          amplitudeY: 0.5,
+        });
+      }
       const trunk = this.add.rectangle(x, y - 7, 15, 16, 0, 0).setVisible(false);
       this.physics.add.existing(trunk, true);
       blockers.add(trunk);

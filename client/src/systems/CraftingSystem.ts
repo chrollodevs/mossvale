@@ -1,5 +1,6 @@
 import { Inventory } from "./Inventory";
 import { getItemDefinition, type ItemId } from "./ItemDefinitions";
+import type { ChapterEvent } from "./StoryChapter";
 
 export interface CraftingIngredient {
   readonly itemId: ItemId;
@@ -14,6 +15,7 @@ export interface CraftingRecipe {
   readonly summary: string;
   readonly fieldCraftable?: boolean;
   readonly barbecueOnly?: boolean;
+  readonly requiresEvent?: ChapterEvent;
 }
 
 export const WORKSHOP_RECIPES: readonly CraftingRecipe[] = [
@@ -48,6 +50,16 @@ export const WORKSHOP_RECIPES: readonly CraftingRecipe[] = [
       { itemId: "wildflower", quantity: 1 },
     ],
     summary: "Folding field table: brew healing salves anywhere from your Field Pack.",
+  },
+  {
+    id: "craft-trail-chest",
+    resultItemId: "storage_chest",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "creekstone", quantity: 5 },
+      { itemId: "bone_shard", quantity: 2 },
+    ],
+    summary: "Place a private 24-slot chest on clear ground. Its contents persist in your save.",
   },
   {
     id: "craft-explorer-pick",
@@ -91,6 +103,17 @@ export const WORKSHOP_RECIPES: readonly CraftingRecipe[] = [
     summary: "Crystal-honed longblade (44 DMG, swift sweeping slash).",
   },
   {
+    id: "craft-chainbreaker-maul",
+    resultItemId: "chainbreaker_maul",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "counterweight_shard", quantity: 1 },
+      { itemId: "bone_shard", quantity: 3 },
+      { itemId: "creekstone", quantity: 4 },
+    ],
+    summary: "Slow 30 DMG crush with heavy knockback. Uses the Crush attack animation.",
+  },
+  {
     id: "craft-waystone-charm",
     resultItemId: "waystone_charm",
     resultQuantity: 1,
@@ -100,6 +123,96 @@ export const WORKSHOP_RECIPES: readonly CraftingRecipe[] = [
       { itemId: "bone_shard", quantity: 2 },
     ],
     summary: "Passive relic: raises max health to 130 HP.",
+  },
+  {
+    id: "craft-small-health-potion",
+    resultItemId: "small_health_potion",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "meadow_herb", quantity: 1 },
+      { itemId: "glowmoss", quantity: 1 },
+    ],
+    summary: "A quick field tonic. Restores 30 HP.",
+    fieldCraftable: true,
+    requiresEvent: "met-bram",
+  },
+  {
+    id: "craft-neon-katana",
+    resultItemId: "neon_katana",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "sea_glass", quantity: 2 },
+      { itemId: "creekstone", quantity: 2 },
+    ],
+    summary: "A fast, precise blade recipe Bram shares after the harbor warning is restored.",
+    requiresEvent: "rang-lowharbor-bell",
+  },
+  {
+    id: "craft-mecha-greatsword",
+    resultItemId: "mecha_greatsword",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "creekstone", quantity: 5 },
+      { itemId: "bone_shard", quantity: 2 },
+    ],
+    summary: "A heavy overhead blade recipe, unlocked after the Echoing Cairn sentinel falls.",
+    requiresEvent: "defeated-counterweight-sentinel",
+  },
+  {
+    id: "craft-chainsaw-sword",
+    resultItemId: "chainsaw_sword",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "creekstone", quantity: 4 },
+      { itemId: "bone_shard", quantity: 3 },
+    ],
+    summary: "A toothed close-range sword design Bram teaches once the Hollow route is clear.",
+    requiresEvent: "defeated-hollow-chief",
+  },
+  {
+    id: "craft-solar-blade",
+    resultItemId: "solar_blade",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "sea_glass", quantity: 3 },
+      { itemId: "creek_crystal", quantity: 1 },
+    ],
+    summary: "A measured amber blade built from ordinary sea glass and river crystal; the lens remains untouched.",
+    requiresEvent: "restored-windglass-lens",
+  },
+  {
+    id: "craft-void-blade",
+    resultItemId: "void_blade",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "bone_shard", quantity: 4 },
+      { itemId: "glowmoss", quantity: 2 },
+    ],
+    summary: "A crossing-cut blade recipe Bram only trusts you with after the Ashen Ossuary is quiet.",
+    requiresEvent: "defeated-necromancer",
+  },
+  {
+    id: "craft-vibro-blade",
+    resultItemId: "vibro_blade",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "sea_glass", quantity: 2 },
+      { itemId: "creek_crystal", quantity: 1 },
+    ],
+    summary: "A narrow, long-reach thrust pattern unlocked after the cold-kiln guardian is defeated.",
+    requiresEvent: "defeated-glasshouse-guardian",
+  },
+  {
+    id: "craft-plasma-cleaver",
+    resultItemId: "plasma_cleaver",
+    resultQuantity: 1,
+    ingredients: [
+      { itemId: "creekstone", quantity: 3 },
+      { itemId: "creek_crystal", quantity: 1 },
+      { itemId: "bone_shard", quantity: 2 },
+    ],
+    summary: "A broad cleaver pattern Bram releases after the north breakwater is safe.",
+    requiresEvent: "defeated-breakwater-guardian",
   },
   {
     id: "cook-tavern-roast",
@@ -126,7 +239,7 @@ export type CraftResult =
   | { readonly ok: true; readonly recipe: CraftingRecipe }
   | {
       readonly ok: false;
-      readonly reason: "unknown_recipe" | "missing_ingredients" | "inventory_full";
+      readonly reason: "unknown_recipe" | "locked" | "missing_ingredients" | "inventory_full";
     };
 
 export function getItemCount(inventory: Inventory, itemId: ItemId): number {
@@ -155,10 +268,14 @@ export function canCraftRecipe(
 export function craftRecipe(
   inventory: Inventory,
   recipeId: string,
+  hasEvent?: (event: ChapterEvent) => boolean,
 ): CraftResult {
   const recipe = WORKSHOP_RECIPES.find((candidate) => candidate.id === recipeId);
   if (recipe === undefined) {
     return { ok: false, reason: "unknown_recipe" };
+  }
+  if (recipe.requiresEvent !== undefined && (hasEvent === undefined || !hasEvent(recipe.requiresEvent))) {
+    return { ok: false, reason: "locked" };
   }
 
   const hasIngredients = recipe.ingredients.every(

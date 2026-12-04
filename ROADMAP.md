@@ -40,6 +40,12 @@ current code-drawn art and explorer are temporary; there is no multiplayer.
 progress the chapter through interactions, inspect the optional clue, and
 enter/leave the cottage. This slice is not persistent or multiplayer.
 
+The Copper Ladle now has four distinct cooking bays in the Mossvale scene.
+Room members can reserve separate bays through the server, and each local
+station has its own sequence, recovery state, animation, and score. The round,
+queue, and score are still client-local; authoritative online cooking remains
+future work.
+
 ## 4. Two-player remote multiplayer proof — next
 
 - Define the smallest room protocol and server-authoritative movement model.
@@ -76,8 +82,12 @@ edge cases have focused tests.
 
 ## 8. Expanded world and content
 
-- Add areas, environments, events, and content based on validated asset and
-  performance budgets.
+- Implemented: Lowharbor Reach with a harbor settlement, salt orchard,
+  drowned archive, Stormspire, chapters 4–7, encounters, side story, and
+  progressive journal discoveries. Chapter 8+ destinations remain future
+  direction only.
+- Continue adding areas, environments, and events based on validated asset
+  and performance budgets.
 - Measure room size, network traffic, browser rendering, and persistence needs
   before scaling architecture.
 

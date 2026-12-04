@@ -7,11 +7,15 @@
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
+    "test": "node --import tsx --test --test-reporter=tap test/MossvaleRoom.test.ts test/PvpRules.test.ts",
     "start": "node dist/index.js"
   },
   "dependencies": {
     "@colyseus/core": "^0.18.30",
+    "@colyseus/schema": "^5.0.52",
     "@colyseus/ws-transport": "^0.18.5"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "^0.18.10"
   }
 }
-

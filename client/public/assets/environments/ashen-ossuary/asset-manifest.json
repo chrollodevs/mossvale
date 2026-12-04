@@ -1,0 +1,986 @@
+{
+  "source": "chatassets/a_clean_high_resolution_pixel_art_tileset_image_o.png",
+  "sourceSha256": "1e0e2a393757fa314177f32c70cf3b8fc0fa6d95f0e45bb2b8647b451cefe303",
+  "sourceDimensions": "1536x1024",
+  "background": "Source already has alpha transparency; extracted crops retain original RGBA pixels.",
+  "extraction": "8-connected alpha components at alpha >= 40, 2px transparent padding, no resampling or recoloring.",
+  "assets": [
+    {
+      "file": "floor-panels/floor-panel-01.png",
+      "sourceBounds": [
+        683,
+        16,
+        123,
+        128
+      ],
+      "outputDimensions": "127x132",
+      "componentPixels": 15640
+    },
+    {
+      "file": "floor-panels/floor-panel-02.png",
+      "sourceBounds": [
+        950,
+        16,
+        126,
+        128
+      ],
+      "outputDimensions": "130x132",
+      "componentPixels": 16021
+    },
+    {
+      "file": "floor-panels/floor-panel-03.png",
+      "sourceBounds": [
+        1086,
+        16,
+        124,
+        128
+      ],
+      "outputDimensions": "128x132",
+      "componentPixels": 15686
+    },
+    {
+      "file": "floor-panels/floor-panel-04.png",
+      "sourceBounds": [
+        1219,
+        16,
+        125,
+        128
+      ],
+      "outputDimensions": "129x132",
+      "componentPixels": 15912
+    },
+    {
+      "file": "floor-panels/floor-panel-05.png",
+      "sourceBounds": [
+        18,
+        17,
+        130,
+        127
+      ],
+      "outputDimensions": "134x131",
+      "componentPixels": 16381
+    },
+    {
+      "file": "floor-panels/floor-panel-06.png",
+      "sourceBounds": [
+        157,
+        17,
+        121,
+        127
+      ],
+      "outputDimensions": "125x131",
+      "componentPixels": 15365
+    },
+    {
+      "file": "floor-panels/floor-panel-07.png",
+      "sourceBounds": [
+        288,
+        17,
+        123,
+        127
+      ],
+      "outputDimensions": "127x131",
+      "componentPixels": 15500
+    },
+    {
+      "file": "floor-panels/floor-panel-08.png",
+      "sourceBounds": [
+        420,
+        17,
+        121,
+        127
+      ],
+      "outputDimensions": "125x131",
+      "componentPixels": 15367
+    },
+    {
+      "file": "floor-panels/floor-panel-09.png",
+      "sourceBounds": [
+        550,
+        17,
+        123,
+        127
+      ],
+      "outputDimensions": "127x131",
+      "componentPixels": 15604
+    },
+    {
+      "file": "floor-panels/floor-panel-10.png",
+      "sourceBounds": [
+        815,
+        17,
+        124,
+        127
+      ],
+      "outputDimensions": "128x131",
+      "componentPixels": 15748
+    },
+    {
+      "file": "floor-panels/floor-panel-11.png",
+      "sourceBounds": [
+        1356,
+        17,
+        128,
+        126
+      ],
+      "outputDimensions": "132x130",
+      "componentPixels": 16004
+    },
+    {
+      "file": "floor-panels/floor-panel-12.png",
+      "sourceBounds": [
+        19,
+        156,
+        129,
+        121
+      ],
+      "outputDimensions": "133x125",
+      "componentPixels": 15601
+    },
+    {
+      "file": "floor-panels/floor-panel-13.png",
+      "sourceBounds": [
+        157,
+        156,
+        121,
+        120
+      ],
+      "outputDimensions": "125x124",
+      "componentPixels": 14519
+    },
+    {
+      "file": "floor-panels/floor-panel-14.png",
+      "sourceBounds": [
+        288,
+        156,
+        122,
+        120
+      ],
+      "outputDimensions": "126x124",
+      "componentPixels": 14640
+    },
+    {
+      "file": "floor-panels/floor-panel-15.png",
+      "sourceBounds": [
+        419,
+        156,
+        122,
+        120
+      ],
+      "outputDimensions": "126x124",
+      "componentPixels": 14431
+    },
+    {
+      "file": "floor-panels/floor-panel-16.png",
+      "sourceBounds": [
+        550,
+        156,
+        123,
+        119
+      ],
+      "outputDimensions": "127x123",
+      "componentPixels": 14626
+    },
+    {
+      "file": "floor-panels/floor-panel-17.png",
+      "sourceBounds": [
+        683,
+        156,
+        123,
+        119
+      ],
+      "outputDimensions": "127x123",
+      "componentPixels": 14635
+    },
+    {
+      "file": "floor-panels/floor-panel-18.png",
+      "sourceBounds": [
+        815,
+        156,
+        125,
+        120
+      ],
+      "outputDimensions": "129x124",
+      "componentPixels": 14818
+    },
+    {
+      "file": "floor-panels/floor-panel-19.png",
+      "sourceBounds": [
+        950,
+        156,
+        126,
+        120
+      ],
+      "outputDimensions": "130x124",
+      "componentPixels": 15068
+    },
+    {
+      "file": "floor-panels/floor-panel-20.png",
+      "sourceBounds": [
+        1086,
+        156,
+        124,
+        119
+      ],
+      "outputDimensions": "128x123",
+      "componentPixels": 14754
+    },
+    {
+      "file": "floor-panels/floor-panel-21.png",
+      "sourceBounds": [
+        1219,
+        156,
+        125,
+        119
+      ],
+      "outputDimensions": "129x123",
+      "componentPixels": 14841
+    },
+    {
+      "file": "floor-panels/floor-panel-22.png",
+      "sourceBounds": [
+        1356,
+        156,
+        127,
+        119
+      ],
+      "outputDimensions": "131x123",
+      "componentPixels": 15106
+    },
+    {
+      "file": "floor-panels/floor-panel-23.png",
+      "sourceBounds": [
+        815,
+        287,
+        126,
+        121
+      ],
+      "outputDimensions": "130x125",
+      "componentPixels": 14927
+    },
+    {
+      "file": "ritual-inlays/inlay-01.png",
+      "sourceBounds": [
+        1356,
+        287,
+        127,
+        123
+      ],
+      "outputDimensions": "131x127",
+      "componentPixels": 15613
+    },
+    {
+      "file": "floor-panels/floor-panel-24.png",
+      "sourceBounds": [
+        19,
+        288,
+        129,
+        123
+      ],
+      "outputDimensions": "133x127",
+      "componentPixels": 15825
+    },
+    {
+      "file": "floor-panels/floor-panel-25.png",
+      "sourceBounds": [
+        156,
+        288,
+        122,
+        121
+      ],
+      "outputDimensions": "126x125",
+      "componentPixels": 14707
+    },
+    {
+      "file": "floor-panels/floor-panel-26.png",
+      "sourceBounds": [
+        288,
+        288,
+        123,
+        120
+      ],
+      "outputDimensions": "127x124",
+      "componentPixels": 14645
+    },
+    {
+      "file": "floor-panels/floor-panel-27.png",
+      "sourceBounds": [
+        419,
+        288,
+        122,
+        118
+      ],
+      "outputDimensions": "126x122",
+      "componentPixels": 14186
+    },
+    {
+      "file": "floor-panels/floor-panel-28.png",
+      "sourceBounds": [
+        550,
+        288,
+        123,
+        117
+      ],
+      "outputDimensions": "127x121",
+      "componentPixels": 14365
+    },
+    {
+      "file": "floor-panels/floor-panel-29.png",
+      "sourceBounds": [
+        682,
+        288,
+        124,
+        117
+      ],
+      "outputDimensions": "128x121",
+      "componentPixels": 14357
+    },
+    {
+      "file": "floor-panels/floor-panel-30.png",
+      "sourceBounds": [
+        951,
+        288,
+        126,
+        121
+      ],
+      "outputDimensions": "130x125",
+      "componentPixels": 15213
+    },
+    {
+      "file": "floor-panels/floor-panel-31.png",
+      "sourceBounds": [
+        1086,
+        288,
+        125,
+        121
+      ],
+      "outputDimensions": "129x125",
+      "componentPixels": 14919
+    },
+    {
+      "file": "ritual-inlays/inlay-02.png",
+      "sourceBounds": [
+        1219,
+        288,
+        126,
+        121
+      ],
+      "outputDimensions": "130x125",
+      "componentPixels": 15000
+    },
+    {
+      "file": "architecture-modules/architecture-module-01.png",
+      "sourceBounds": [
+        574,
+        421,
+        122,
+        123
+      ],
+      "outputDimensions": "126x127",
+      "componentPixels": 14874
+    },
+    {
+      "file": "architecture-modules/architecture-module-02.png",
+      "sourceBounds": [
+        704,
+        421,
+        110,
+        123
+      ],
+      "outputDimensions": "114x127",
+      "componentPixels": 13401
+    },
+    {
+      "file": "floor-panels/floor-panel-32.png",
+      "sourceBounds": [
+        441,
+        423,
+        117,
+        121
+      ],
+      "outputDimensions": "121x125",
+      "componentPixels": 14122
+    },
+    {
+      "file": "architecture-modules/architecture-module-03.png",
+      "sourceBounds": [
+        831,
+        423,
+        120,
+        121
+      ],
+      "outputDimensions": "124x125",
+      "componentPixels": 13121
+    },
+    {
+      "file": "architecture-modules/architecture-module-04.png",
+      "sourceBounds": [
+        965,
+        423,
+        115,
+        121
+      ],
+      "outputDimensions": "119x125",
+      "componentPixels": 13799
+    },
+    {
+      "file": "architecture-modules/architecture-module-05.png",
+      "sourceBounds": [
+        1090,
+        423,
+        125,
+        121
+      ],
+      "outputDimensions": "129x125",
+      "componentPixels": 15009
+    },
+    {
+      "file": "architecture-modules/architecture-module-06.png",
+      "sourceBounds": [
+        1229,
+        423,
+        116,
+        121
+      ],
+      "outputDimensions": "120x125",
+      "componentPixels": 12469
+    },
+    {
+      "file": "architecture-modules/architecture-module-07.png",
+      "sourceBounds": [
+        1356,
+        423,
+        128,
+        121
+      ],
+      "outputDimensions": "132x125",
+      "componentPixels": 13835
+    },
+    {
+      "file": "floor-panels/floor-panel-33.png",
+      "sourceBounds": [
+        19,
+        424,
+        127,
+        120
+      ],
+      "outputDimensions": "131x124",
+      "componentPixels": 14987
+    },
+    {
+      "file": "floor-panels/floor-panel-34.png",
+      "sourceBounds": [
+        158,
+        424,
+        123,
+        120
+      ],
+      "outputDimensions": "127x124",
+      "componentPixels": 14693
+    },
+    {
+      "file": "floor-panels/floor-panel-35.png",
+      "sourceBounds": [
+        293,
+        424,
+        132,
+        121
+      ],
+      "outputDimensions": "136x125",
+      "componentPixels": 15800
+    },
+    {
+      "file": "architecture-modules/architecture-module-08.png",
+      "sourceBounds": [
+        872,
+        554,
+        88,
+        89
+      ],
+      "outputDimensions": "92x93",
+      "componentPixels": 6456
+    },
+    {
+      "file": "architecture-modules/architecture-module-09.png",
+      "sourceBounds": [
+        21,
+        555,
+        121,
+        111
+      ],
+      "outputDimensions": "125x115",
+      "componentPixels": 11985
+    },
+    {
+      "file": "architecture-modules/architecture-module-10.png",
+      "sourceBounds": [
+        153,
+        555,
+        122,
+        109
+      ],
+      "outputDimensions": "126x113",
+      "componentPixels": 12076
+    },
+    {
+      "file": "architecture-modules/architecture-module-11.png",
+      "sourceBounds": [
+        290,
+        555,
+        125,
+        108
+      ],
+      "outputDimensions": "129x112",
+      "componentPixels": 11368
+    },
+    {
+      "file": "architecture-modules/architecture-module-12.png",
+      "sourceBounds": [
+        426,
+        555,
+        141,
+        108
+      ],
+      "outputDimensions": "145x112",
+      "componentPixels": 12356
+    },
+    {
+      "file": "architecture-modules/architecture-module-13.png",
+      "sourceBounds": [
+        578,
+        555,
+        135,
+        108
+      ],
+      "outputDimensions": "139x112",
+      "componentPixels": 9844
+    },
+    {
+      "file": "architecture-modules/architecture-module-14.png",
+      "sourceBounds": [
+        749,
+        556,
+        104,
+        96
+      ],
+      "outputDimensions": "108x100",
+      "componentPixels": 9291
+    },
+    {
+      "file": "architecture-modules/architecture-module-15.png",
+      "sourceBounds": [
+        984,
+        556,
+        79,
+        101
+      ],
+      "outputDimensions": "83x105",
+      "componentPixels": 7564
+    },
+    {
+      "file": "architecture-modules/architecture-module-16.png",
+      "sourceBounds": [
+        1281,
+        557,
+        113,
+        98
+      ],
+      "outputDimensions": "117x102",
+      "componentPixels": 9293
+    },
+    {
+      "file": "architecture-modules/architecture-module-17.png",
+      "sourceBounds": [
+        1091,
+        558,
+        57,
+        96
+      ],
+      "outputDimensions": "61x100",
+      "componentPixels": 5470
+    },
+    {
+      "file": "architecture-modules/architecture-module-18.png",
+      "sourceBounds": [
+        1171,
+        558,
+        75,
+        96
+      ],
+      "outputDimensions": "79x100",
+      "componentPixels": 7101
+    },
+    {
+      "file": "architecture-modules/architecture-module-19.png",
+      "sourceBounds": [
+        1411,
+        558,
+        73,
+        97
+      ],
+      "outputDimensions": "77x101",
+      "componentPixels": 6956
+    },
+    {
+      "file": "architecture-modules/architecture-module-20.png",
+      "sourceBounds": [
+        1308,
+        669,
+        51,
+        98
+      ],
+      "outputDimensions": "55x102",
+      "componentPixels": 4519
+    },
+    {
+      "file": "architecture-modules/architecture-module-21.png",
+      "sourceBounds": [
+        1371,
+        669,
+        49,
+        98
+      ],
+      "outputDimensions": "53x102",
+      "componentPixels": 4439
+    },
+    {
+      "file": "architecture-modules/architecture-module-22.png",
+      "sourceBounds": [
+        659,
+        670,
+        62,
+        100
+      ],
+      "outputDimensions": "66x104",
+      "componentPixels": 4810
+    },
+    {
+      "file": "architecture-modules/architecture-module-23.png",
+      "sourceBounds": [
+        1436,
+        670,
+        51,
+        100
+      ],
+      "outputDimensions": "55x104",
+      "componentPixels": 4747
+    },
+    {
+      "file": "architecture-modules/architecture-module-24.png",
+      "sourceBounds": [
+        881,
+        671,
+        58,
+        96
+      ],
+      "outputDimensions": "62x100",
+      "componentPixels": 5407
+    },
+    {
+      "file": "architecture-modules/architecture-module-25.png",
+      "sourceBounds": [
+        955,
+        671,
+        59,
+        99
+      ],
+      "outputDimensions": "63x103",
+      "componentPixels": 5160
+    },
+    {
+      "file": "architecture-modules/architecture-module-26.png",
+      "sourceBounds": [
+        1029,
+        671,
+        138,
+        91
+      ],
+      "outputDimensions": "142x95",
+      "componentPixels": 12443
+    },
+    {
+      "file": "architecture-modules/architecture-module-27.png",
+      "sourceBounds": [
+        1181,
+        671,
+        111,
+        88
+      ],
+      "outputDimensions": "115x92",
+      "componentPixels": 9306
+    },
+    {
+      "file": "architecture-modules/architecture-module-28.png",
+      "sourceBounds": [
+        449,
+        673,
+        117,
+        86
+      ],
+      "outputDimensions": "121x90",
+      "componentPixels": 7767
+    },
+    {
+      "file": "architecture-modules/architecture-module-29.png",
+      "sourceBounds": [
+        581,
+        673,
+        63,
+        84
+      ],
+      "outputDimensions": "67x88",
+      "componentPixels": 5227
+    },
+    {
+      "file": "architecture-modules/architecture-module-30.png",
+      "sourceBounds": [
+        737,
+        673,
+        50,
+        94
+      ],
+      "outputDimensions": "54x98",
+      "componentPixels": 4122
+    },
+    {
+      "file": "architecture-modules/architecture-module-31.png",
+      "sourceBounds": [
+        223,
+        675,
+        209,
+        89
+      ],
+      "outputDimensions": "213x93",
+      "componentPixels": 16490
+    },
+    {
+      "file": "architecture-modules/architecture-module-32.png",
+      "sourceBounds": [
+        128,
+        678,
+        59,
+        84
+      ],
+      "outputDimensions": "63x88",
+      "componentPixels": 4709
+    },
+    {
+      "file": "architecture-modules/architecture-module-33.png",
+      "sourceBounds": [
+        22,
+        683,
+        64,
+        87
+      ],
+      "outputDimensions": "68x91",
+      "componentPixels": 5376
+    },
+    {
+      "file": "architecture-modules/architecture-module-34.png",
+      "sourceBounds": [
+        805,
+        684,
+        61,
+        79
+      ],
+      "outputDimensions": "65x83",
+      "componentPixels": 3229
+    },
+    {
+      "file": "arena-platforms/arena-platform-01.png",
+      "sourceBounds": [
+        35,
+        773,
+        270,
+        229
+      ],
+      "outputDimensions": "274x233",
+      "componentPixels": 48543
+    },
+    {
+      "file": "arena-platforms/arena-platform-02.png",
+      "sourceBounds": [
+        1259,
+        780,
+        226,
+        217
+      ],
+      "outputDimensions": "230x221",
+      "componentPixels": 36441
+    },
+    {
+      "file": "arena-platforms/arena-platform-03.png",
+      "sourceBounds": [
+        542,
+        783,
+        245,
+        209
+      ],
+      "outputDimensions": "249x213",
+      "componentPixels": 43163
+    },
+    {
+      "file": "arena-platforms/arena-platform-04.png",
+      "sourceBounds": [
+        805,
+        784,
+        223,
+        215
+      ],
+      "outputDimensions": "227x219",
+      "componentPixels": 41013
+    },
+    {
+      "file": "arena-platforms/arena-platform-05.png",
+      "sourceBounds": [
+        1041,
+        784,
+        214,
+        200
+      ],
+      "outputDimensions": "218x204",
+      "componentPixels": 35396
+    },
+    {
+      "file": "loose-rubble/loose-rubble-01.png",
+      "sourceBounds": [
+        1011,
+        787,
+        25,
+        26
+      ],
+      "outputDimensions": "29x30",
+      "componentPixels": 535
+    },
+    {
+      "file": "arena-platforms/arena-platform-06.png",
+      "sourceBounds": [
+        336,
+        788,
+        193,
+        189
+      ],
+      "outputDimensions": "197x193",
+      "componentPixels": 36452
+    },
+    {
+      "file": "loose-rubble/loose-rubble-02.png",
+      "sourceBounds": [
+        768,
+        788,
+        21,
+        21
+      ],
+      "outputDimensions": "25x25",
+      "componentPixels": 329
+    },
+    {
+      "file": "loose-rubble/loose-rubble-03.png",
+      "sourceBounds": [
+        1016,
+        820,
+        20,
+        21
+      ],
+      "outputDimensions": "24x25",
+      "componentPixels": 336
+    },
+    {
+      "file": "loose-rubble/loose-rubble-04.png",
+      "sourceBounds": [
+        1481,
+        860,
+        24,
+        41
+      ],
+      "outputDimensions": "28x45",
+      "componentPixels": 658
+    },
+    {
+      "file": "loose-rubble/loose-rubble-05.png",
+      "sourceBounds": [
+        1487,
+        905,
+        30,
+        47
+      ],
+      "outputDimensions": "34x51",
+      "componentPixels": 959
+    },
+    {
+      "file": "loose-rubble/loose-rubble-06.png",
+      "sourceBounds": [
+        1459,
+        953,
+        26,
+        26
+      ],
+      "outputDimensions": "30x30",
+      "componentPixels": 560
+    },
+    {
+      "file": "floor-panels/square-stone-main.png",
+      "sourceBounds": [
+        18,
+        17,
+        130,
+        127
+      ],
+      "outputDimensions": "130x127",
+      "sourcePanel": 5,
+      "role": "square-stone repeating floor"
+    },
+    {
+      "file": "floor-panels/square-stone-main-half.png",
+      "sourceBounds": [
+        18,
+        17,
+        130,
+        127
+      ],
+      "sourcePanel": 5,
+      "outputDimensions": "59x57",
+      "trimmedSourceBounds": [
+        24,
+        23,
+        118,
+        115
+      ],
+      "resizedFrom": "118x115",
+      "method": "6px edge trim, nearest-neighbor half-scale",
+      "role": "fine repeating square-stone floor"
+    },
+    {
+      "file": "floor-panels/square-stone-alt.png",
+      "sourceBounds": [
+        157,
+        17,
+        121,
+        127
+      ],
+      "outputDimensions": "121x127",
+      "sourcePanel": 6,
+      "role": "square-stone repeating floor"
+    },
+    {
+      "file": "floor-panels/square-stone-alt-half.png",
+      "sourceBounds": [
+        157,
+        17,
+        121,
+        127
+      ],
+      "sourcePanel": 6,
+      "outputDimensions": "54x57",
+      "trimmedSourceBounds": [
+        163,
+        23,
+        109,
+        115
+      ],
+      "resizedFrom": "109x115",
+      "method": "6px edge trim, nearest-neighbor half-scale",
+      "role": "fine repeating square-stone floor"
+    }
+  ]
+}

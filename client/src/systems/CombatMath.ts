@@ -16,6 +16,13 @@ export interface PlayerCombatSnapshot {
   readonly maxHp: number;
   readonly equippedWeaponId: WeaponId;
   readonly defeatedCount: number;
+  readonly weaponMastery: Partial<Record<WeaponId, number>>;
+}
+
+export type WeaponMastery = Partial<Record<WeaponId, number>>;
+
+export function weaponMasteryRankForXp(experience: number): number {
+  return experience >= 120 ? 4 : experience >= 70 ? 3 : experience >= 35 ? 2 : experience >= 12 ? 1 : 0;
 }
 
 export function facingToVector(facing: CombatFacing): Vec2 {
@@ -83,6 +90,7 @@ export class PlayerCombatState {
   private lastAttackTime = -Infinity;
   private invulnerableUntil = -Infinity;
   private defeatedCount = 0;
+  private weaponMastery: WeaponMastery = {};
   private readonly listeners = new Set<
     (snapshot: PlayerCombatSnapshot) => void
   >();
@@ -110,6 +118,7 @@ export class PlayerCombatState {
       maxHp: this._maxHp,
       equippedWeaponId: this.equippedWeaponId,
       defeatedCount: this.defeatedCount,
+      weaponMastery: { ...this.weaponMastery },
     };
   }
 
@@ -173,9 +182,34 @@ export class PlayerCombatState {
     return healed;
   }
 
+  applyServerHealth(hp: number, maxHp: number): void {
+    if (!Number.isFinite(hp) || !Number.isFinite(maxHp)) return;
+    const nextMax = Math.max(1, Math.round(maxHp));
+    const nextHp = Math.max(0, Math.min(nextMax, Math.round(hp)));
+    if (nextMax === this._maxHp && nextHp === this.hp) return;
+    this._maxHp = nextMax;
+    this.hp = nextHp;
+    this.notify();
+  }
+
   recordEnemyDefeat(): void {
     this.defeatedCount += 1;
     this.notify();
+  }
+
+  restoreWeaponMastery(mastery: WeaponMastery | undefined): void {
+    this.weaponMastery = mastery === undefined ? {} : { ...mastery };
+  }
+
+  recordWeaponMastery(weaponId: WeaponId, points = 1): number {
+    const previousRank = this.weaponMasteryRank(weaponId);
+    this.weaponMastery[weaponId] = Math.max(0, this.weaponMastery[weaponId] ?? 0) + points;
+    this.notify();
+    return Math.max(0, this.weaponMasteryRank(weaponId) - previousRank);
+  }
+
+  weaponMasteryRank(weaponId: WeaponId): number {
+    return weaponMasteryRankForXp(this.weaponMastery[weaponId] ?? 0);
   }
 
   respawn(nowMs: number): void {
