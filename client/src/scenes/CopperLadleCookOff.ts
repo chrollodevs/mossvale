@@ -673,24 +673,25 @@ export class CopperLadleCookOff {
       stroke: "#5c3026", strokeThickness: 6,
     }).setOrigin(0.5).setScrollFactor(0).setDepth(depth + 30).setVisible(false);
 
-    const panelW = 224;
-    const bg = this.scene.add.rectangle(0, 0, panelW, 112, 0x1d2b25, 0.9)
-      .setOrigin(0).setStrokeStyle(2, 0xc18a50, 0.9);
-    this.opponentHeader = this.scene.add.text(12, 10, "Opponent", {
-      fontFamily: "Georgia, serif", fontSize: "13px", fontStyle: "bold", color: "#f1d8a6",
-    });
-    this.opponentStats = this.scene.add.text(12, 30, "", {
-      fontFamily: "Georgia, serif", fontSize: "11px", color: "#f6e8c8", wordWrap: { width: panelW - 24 },
-    });
-    this.opponentArrows = this.scene.add.text(12, 52, "", {
-      fontFamily: "Arial, sans-serif", fontSize: "16px", fontStyle: "bold", color: "#ffe5a8",
-    });
-    this.opponentReaction = this.scene.add.text(panelW / 2, 86, "", {
+    // Lightweight floating opponent readout in the lower-left open area. No panel
+    // background or border; readability comes from a soft text shadow only.
+    this.opponentHeader = this.scene.add.text(0, 0, "Opponent", {
+      fontFamily: "Georgia, serif", fontSize: "16px", fontStyle: "bold", color: "#f1d8a6",
+    }).setOrigin(0, 0).setShadow(1, 1, "#26372b", 3, true, true);
+    this.opponentStats = this.scene.add.text(0, 21, "", {
+      fontFamily: "Georgia, serif", fontSize: "11px", color: "#f6e8c8",
+    }).setOrigin(0, 0).setShadow(1, 1, "#26372b", 3, true, true);
+    this.opponentArrows = this.scene.add.text(0, 40, "", {
+      fontFamily: "Arial, sans-serif", fontSize: "17px", fontStyle: "bold", color: "#ffe5a8",
+      lineSpacing: 2,
+    }).setOrigin(0, 0).setShadow(1, 1, "#26372b", 3, true, true);
+    this.opponentReaction = this.scene.add.text(132, 2, "", {
       fontFamily: "Georgia, serif", fontSize: "15px", fontStyle: "bold", color: "#7bd66a",
       stroke: "#26372b", strokeThickness: 3,
-    }).setOrigin(0.5);
-    this.opponentPanel = this.scene.add.container(16, 16).setScrollFactor(0).setDepth(depth + 20);
-    this.opponentPanel.add([bg, this.opponentHeader, this.opponentStats, this.opponentArrows, this.opponentReaction]);
+    }).setOrigin(0, 0.5);
+    this.opponentPanel = this.scene.add.container(18, bounds.height - 236)
+      .setScrollFactor(0).setDepth(depth + 20);
+    this.opponentPanel.add([this.opponentHeader, this.opponentStats, this.opponentArrows, this.opponentReaction]);
   }
 
   private comboLabel(combo: number): string {
@@ -717,7 +718,8 @@ export class CopperLadleCookOff {
       return;
     }
     this.opponentStats.setText(`${this.oppScore} pts  ·  combo ${this.oppCombo}  ·  ${this.oppMistakes} mistakes`);
-    this.opponentArrows.setText(this.oppSeq.map((key, index) => (index < this.oppIndex ? "✓" : ARROWS[key])).join(" "));
+    // Vertical sequence: completed steps check off, current step stays highlighted.
+    this.opponentArrows.setText(this.oppSeq.map((key, index) => (index < this.oppIndex ? "✓" : ARROWS[key])).join("\n"));
   }
 
   applyMatchState(message: CopperMatchStateMessage): void {
@@ -898,10 +900,11 @@ export class CopperLadleCookOff {
     const text = this.opponentReaction;
     if (text === null) return;
     this.scene.tweens.killTweensOf(text);
-    const baseX = 112;
+    const baseX = 132;
+    const baseY = 2;
     text.setText(this.pickReaction(good));
     text.setColor(good ? "#7bd66a" : "#e2604f");
-    text.setAlpha(1).setScale(1).setPosition(baseX, 86);
+    text.setAlpha(1).setScale(1).setPosition(baseX, baseY);
     if (good) {
       text.setScale(0.6);
       this.scene.tweens.add({ targets: text, scale: 1.12, duration: 150, yoyo: true, ease: "Quad.Out" });
@@ -945,11 +948,12 @@ export class CopperLadleCookOff {
     const winnerName = draw
       ? ""
       : this.playerNames.get(results.winnerId ?? "") ?? (won ? "You" : this.oppName);
-    const container = scene.add.container(bounds.width / 2, bounds.height / 2 - 30)
+    const mine = results.players.find((p) => p.sessionId === ownId);
+    const theirs = results.players.find((p) => p.sessionId !== ownId);
+    // Floating in-world announcement in the open sky area — no panel or border.
+    const container = scene.add.container(bounds.width / 2, bounds.height * 0.26)
       .setScrollFactor(0).setDepth(12_050).setAlpha(0).setScale(0.8);
     const frameW = Math.min(560, bounds.width - 48);
-    const backdrop = scene.add.rectangle(0, 0, frameW, 168, 0x1d2b25, 0.94).setStrokeStyle(3, 0xc9a24a);
-    const inner = scene.add.rectangle(0, 0, frameW - 12, 156, 0x000000, 0).setStrokeStyle(1, 0x8a6a34);
     let title: string;
     let titleColor: string;
     let subtitle: string;
@@ -966,18 +970,24 @@ export class CopperLadleCookOff {
       titleColor = "#e0b48a";
       subtitle = `${winnerName} wins this round.`;
     }
-    const titleText = scene.add.text(0, -42, title, {
-      fontFamily: "Georgia, serif", fontSize: "54px", fontStyle: "bold", color: titleColor,
-      stroke: "#3a2a18", strokeThickness: 6,
-    }).setOrigin(0.5);
-    const nameText = scene.add.text(0, 8, draw ? "" : winnerName, {
+    const titleText = scene.add.text(0, -72, title, {
+      fontFamily: "Georgia, serif", fontSize: "56px", fontStyle: "bold", color: titleColor,
+      stroke: "#3a2a18", strokeThickness: 7,
+    }).setOrigin(0.5).setShadow(2, 2, "#1b140c", 4, true, true);
+    const nameText = scene.add.text(0, -24, draw ? "" : winnerName, {
       fontFamily: "Georgia, serif", fontSize: "26px", fontStyle: "bold",
       color: won ? "#8fe07a" : "#f0d9a8", stroke: "#26372b", strokeThickness: 4,
-    }).setOrigin(0.5);
-    const subText = scene.add.text(0, 50, subtitle, {
-      fontFamily: "Georgia, serif", fontSize: "15px", color: "#e4d7bb", align: "center",
-    }).setOrigin(0.5);
-    container.add([backdrop, inner, titleText, nameText, subText]);
+    }).setOrigin(0.5).setShadow(1, 1, "#1b140c", 3, true, true);
+    const subText = scene.add.text(0, 8, subtitle, {
+      fontFamily: "Georgia, serif", fontSize: "15px", color: "#efe2c4", align: "center",
+    }).setOrigin(0.5).setShadow(1, 1, "#1b140c", 3, true, true);
+    const scoreText = scene.add.text(0, 32, `${mine?.score ?? 0}  –  ${theirs?.score ?? 0}`, {
+      fontFamily: "Georgia, serif", fontSize: "20px", fontStyle: "bold", color: "#f3d98a", align: "center",
+    }).setOrigin(0.5).setShadow(1, 1, "#1b140c", 3, true, true);
+    const controlsText = scene.add.text(0, 56, "Space — rematch   •   Esc — leave", {
+      fontFamily: "Georgia, serif", fontSize: "12px", color: "#e4d7bb", align: "center",
+    }).setOrigin(0.5).setShadow(1, 1, "#1b140c", 3, true, true);
+    container.add([titleText, nameText, subText, scoreText, controlsText]);
     scene.tweens.add({ targets: container, alpha: 1, scale: 1, duration: 320, ease: "Back.Out" });
     if (!draw && !won) {
       scene.tweens.add({ targets: titleText, angle: -2, duration: 200, yoyo: true, repeat: 1, delay: 340 });
