@@ -398,8 +398,16 @@ export class FoundationScene extends Phaser.Scene {
       (message) => {
         this.multiplayerPanel?.setDisconnected(message);
         this.hud.showNotice(message);
+        this.copperLadle?.handleDisconnect();
       },
     );
+    this.multiplayer.subscribeCopperMatch((m) => this.copperLadle?.applyMatchState(m));
+    this.multiplayer.subscribeCopperOrder((o) => this.copperLadle?.applyOrder(o));
+    this.multiplayer.subscribeCopperProgress((p) => this.copperLadle?.applyProgress(p));
+    this.multiplayer.subscribeCopperOpponent((o) => this.copperLadle?.applyOpponent(o));
+    this.multiplayer.subscribeCopperResults((r) => this.copperLadle?.applyResults(r));
+    this.multiplayer.subscribeCopperAborted((a) => this.copperLadle?.applyAborted(a));
+    this.multiplayer.subscribeCopperSync((s) => this.copperLadle?.applySync(s));
     this.multiplayerPanel = new MultiplayerPanel(host, this.profile, {
       create: (name, appearanceId) => this.multiplayer.create(name, appearanceId, this.multiplayerJoinOptions()),
       join: (roomId, name, appearanceId) => this.multiplayer.join(roomId, name, appearanceId, this.multiplayerJoinOptions()),
@@ -1863,7 +1871,18 @@ export class FoundationScene extends Phaser.Scene {
       this.multiplayer.releaseCopperStation();
       return;
     }
-    this.copperLadle.open(stationIndex);
+    if (this.multiplayer.isConnected) {
+      const sessionId = this.multiplayer.sessionId ?? "";
+      this.copperLadle.openCompetitive(stationIndex, {
+        ownSessionId: sessionId,
+        ready: (ready) => this.multiplayer.readyForCopperMatch(ready),
+        sendInput: (matchId, key) => this.multiplayer.sendCopperCookInput(matchId, key),
+        rematch: () => this.multiplayer.requestCopperRematch(),
+        sync: () => this.multiplayer.requestCopperSync(),
+      });
+    } else {
+      this.copperLadle.open(stationIndex);
+    }
   }
 
   private updateMultiplayerPlayers(

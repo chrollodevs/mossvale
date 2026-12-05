@@ -1,7 +1,15 @@
 import { Client, type Room } from "@colyseus/sdk";
 import {
   MOSSVALE_ROOM_NAME,
+  type CopperCookInput,
+  type CopperMatchAborted,
+  type CopperMatchResults,
+  type CopperMatchStateMessage,
   type CopperClaimResult,
+  type CopperOpponentProgress,
+  type CopperOrderMessage,
+  type CopperProgressMessage,
+  type CopperSyncResult,
   type MossvaleRoomSnapshot,
   type NetworkPlayerSnapshot,
   type PvpAttackEvent,
@@ -11,6 +19,7 @@ import {
 } from "../../../shared/src/multiplayer.js";
 import type { WeaponId } from "./WeaponDefinitions";
 import type { CapeId } from "./CosmeticDefinitions";
+import type { CookKey } from "../../../shared/src/cookOff.js";
 
 export interface ConnectedPlayer {
   readonly sessionId: string;
@@ -40,6 +49,14 @@ export class MultiplayerSession {
   private readonly playerListeners = new Set<(players: readonly ConnectedPlayer[], ownSessionId: string) => void>();
   private readonly pvpListeners = new Set<(event: PvpImpactEvent) => void>();
   private readonly pvpAttackListeners = new Set<(event: PvpAttackEvent) => void>();
+  private readonly copperMatchListeners = new Set<(message: CopperMatchStateMessage) => void>();
+  private readonly copperOrderListeners = new Set<(message: CopperOrderMessage) => void>();
+  private readonly copperProgressListeners = new Set<(message: CopperProgressMessage) => void>();
+  private readonly copperOpponentListeners = new Set<(progress: CopperOpponentProgress) => void>();
+  private readonly copperResultsListeners = new Set<(results: CopperMatchResults) => void>();
+  private readonly copperAbortedListeners = new Set<(aborted: CopperMatchAborted) => void>();
+  private readonly copperSyncListeners = new Set<(result: CopperSyncResult) => void>();
+  private copperInputSeq = 0;
   private players: readonly ConnectedPlayer[] = [];
   private readonly endpoint: string | null;
 
@@ -115,6 +132,26 @@ export class MultiplayerSession {
     if (Number.isInteger(hp) && hp >= 0) this.room?.send("character:health-report", { hp });
   }
 
+  // --- Online competitive Copper Ladle transport ---------------------------
+
+  readyForCopperMatch(ready: boolean): void {
+    this.room?.send("copper:ready", { ready });
+  }
+
+  sendCopperCookInput(matchId: number, key: CopperCookInput): void {
+    if (this.room === null) return;
+    this.copperInputSeq += 1;
+    this.room.send("copper:input", { matchId, seq: this.copperInputSeq, key });
+  }
+
+  requestCopperRematch(): void {
+    this.room?.send("copper:rematch", {});
+  }
+
+  requestCopperSync(): void {
+    this.room?.send("copper:sync", {});
+  }
+
   travelTo(destination: "mossvale" | "lowharbor", currentHp?: number): Promise<RegionTravelResult> {
     const room = this.room;
     if (room === null) return Promise.resolve({ requestId: 0, accepted: true, region: destination });
@@ -158,6 +195,41 @@ export class MultiplayerSession {
   subscribePvpAttacks(listener: (event: PvpAttackEvent) => void): () => void {
     this.pvpAttackListeners.add(listener);
     return () => this.pvpAttackListeners.delete(listener);
+  }
+
+  subscribeCopperMatch(listener: (message: CopperMatchStateMessage) => void): () => void {
+    this.copperMatchListeners.add(listener);
+    return () => this.copperMatchListeners.delete(listener);
+  }
+
+  subscribeCopperOrder(listener: (message: CopperOrderMessage) => void): () => void {
+    this.copperOrderListeners.add(listener);
+    return () => this.copperOrderListeners.delete(listener);
+  }
+
+  subscribeCopperProgress(listener: (message: CopperProgressMessage) => void): () => void {
+    this.copperProgressListeners.add(listener);
+    return () => this.copperProgressListeners.delete(listener);
+  }
+
+  subscribeCopperOpponent(listener: (progress: CopperOpponentProgress) => void): () => void {
+    this.copperOpponentListeners.add(listener);
+    return () => this.copperOpponentListeners.delete(listener);
+  }
+
+  subscribeCopperResults(listener: (results: CopperMatchResults) => void): () => void {
+    this.copperResultsListeners.add(listener);
+    return () => this.copperResultsListeners.delete(listener);
+  }
+
+  subscribeCopperAborted(listener: (aborted: CopperMatchAborted) => void): () => void {
+    this.copperAbortedListeners.add(listener);
+    return () => this.copperAbortedListeners.delete(listener);
+  }
+
+  subscribeCopperSync(listener: (result: CopperSyncResult) => void): () => void {
+    this.copperSyncListeners.add(listener);
+    return () => this.copperSyncListeners.delete(listener);
   }
 
   async leave(): Promise<void> {
@@ -258,6 +330,131 @@ export class MultiplayerSession {
         y: value.y,
       };
       this.pvpAttackListeners.forEach((listener) => listener(attack));
+    });
+    room.onMessage("copper:match", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" || !Number.isSafeInteger(value.matchId) ||
+        (value.phase !== "countdown" && value.phase !== "playing" && value.phase !== "finished") ||
+        !Array.isArray(value.players) ||
+        typeof value.startAt !== "number" || typeof value.endsAt !== "number" ||
+        typeof value.serverTime !== "number") return;
+      const message: CopperMatchStateMessage = {
+        matchId: value.matchId,
+        phase: value.phase,
+        players: value.players,
+        startAt: value.startAt,
+        endsAt: value.endsAt,
+        serverTime: value.serverTime,
+      };
+      this.copperMatchListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("copper:opponent", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" || typeof value.sessionId !== "string" ||
+        typeof value.orderIndex !== "number" ||
+        typeof value.score !== "number" || typeof value.combo !== "number" ||
+        typeof value.index !== "number" || typeof value.expectedLen !== "number" ||
+        typeof value.mistakes !== "number" || typeof value.served !== "number" ||
+        typeof value.ev !== "string" || typeof value.evSeq !== "number") return;
+      const sequence = Array.isArray(value.sequence)
+        ? value.sequence.filter((k): k is CookKey => k === "W" || k === "A" || k === "S" || k === "D")
+        : undefined;
+      const progress: CopperOpponentProgress = {
+        matchId: value.matchId,
+        sessionId: value.sessionId,
+        orderIndex: value.orderIndex,
+        ...(typeof value.dishId === "string" ? { dishId: value.dishId } : {}),
+        ...(sequence !== undefined ? { sequence } : {}),
+        score: value.score,
+        combo: value.combo,
+        index: value.index,
+        expectedLen: value.expectedLen,
+        mistakes: value.mistakes,
+        served: value.served,
+        ev: value.ev as CopperOpponentProgress["ev"],
+        evSeq: value.evSeq,
+      };
+      this.copperOpponentListeners.forEach((listener) => listener(progress));
+    });
+    room.onMessage("copper:order", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" || typeof value.orderIndex !== "number" ||
+        typeof value.dishId !== "string" || !Array.isArray(value.sequence) ||
+        typeof value.expectedLen !== "number" || typeof value.orderEndsAt !== "number" ||
+        typeof value.serverTime !== "number") return;
+      const sequence = value.sequence.filter((k): k is CookKey =>
+        k === "W" || k === "A" || k === "S" || k === "D");
+      const message: CopperOrderMessage = {
+        matchId: value.matchId,
+        orderIndex: value.orderIndex,
+        dishId: value.dishId,
+        sequence,
+        expectedLen: value.expectedLen,
+        orderEndsAt: value.orderEndsAt,
+        serverTime: value.serverTime,
+      };
+      this.copperOrderListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("copper:progress", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" ||
+        typeof value.score !== "number" || typeof value.combo !== "number" ||
+        typeof value.bestCombo !== "number" || typeof value.index !== "number" ||
+        typeof value.mistakes !== "number" || typeof value.served !== "number" ||
+        typeof value.recoveryRemainingMs !== "number" ||
+        typeof value.ev !== "string" || typeof value.evSeq !== "number" ||
+        typeof value.serverTime !== "number") return;
+      const message: CopperProgressMessage = {
+        matchId: value.matchId,
+        score: value.score,
+        combo: value.combo,
+        bestCombo: value.bestCombo,
+        index: value.index,
+        mistakes: value.mistakes,
+        served: value.served,
+        recoveryRemainingMs: value.recoveryRemainingMs,
+        ev: value.ev as CopperProgressMessage["ev"],
+        evSeq: value.evSeq,
+        serverTime: value.serverTime,
+      };
+      this.copperProgressListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("copper:results", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" || !Array.isArray(value.players) ||
+        !(value.winnerId === null || typeof value.winnerId === "string")) return;
+      const results: CopperMatchResults = {
+        matchId: value.matchId,
+        players: value.players,
+        winnerId: value.winnerId as string | null,
+      };
+      this.copperResultsListeners.forEach((listener) => listener(results));
+    });
+    room.onMessage("copper:aborted", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.matchId !== "number" ||
+        (value.reason !== "opponent_left" && value.reason !== "station_released" && value.reason !== "disconnect")) return;
+      const aborted: CopperMatchAborted = { matchId: value.matchId, reason: value.reason };
+      this.copperAbortedListeners.forEach((listener) => listener(aborted));
+    });
+    room.onMessage("copper:sync-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.active !== "boolean") return;
+      const result: CopperSyncResult = {
+        active: value.active,
+        ...(value.match && typeof value.match === "object" ? { match: value.match as NonNullable<CopperSyncResult["match"]> } : {}),
+        ...(value.order && typeof value.order === "object" ? { order: value.order as NonNullable<CopperSyncResult["order"]> } : {}),
+        ...(value.progress && typeof value.progress === "object" ? { progress: value.progress as NonNullable<CopperSyncResult["progress"]> } : {}),
+        ...(value.opponent && typeof value.opponent === "object" ? { opponent: value.opponent as NonNullable<CopperSyncResult["opponent"]> } : {}),
+      };
+      this.copperSyncListeners.forEach((listener) => listener(result));
     });
     room.onLeave((code, reason) => {
       if (this.room !== room) return;

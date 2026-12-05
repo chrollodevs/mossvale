@@ -1,6 +1,29 @@
 import { Client, Room } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
-import type { PlayerFacing } from "../../../shared/src/multiplayer.js";
+import type {
+  CopperCookInput,
+  CopperMatchAbortReason,
+  CopperMatchPhase,
+  CopperMatchPlayerInfo,
+  CopperMatchResultPlayer,
+  CopperProgressEvent,
+  PlayerFacing,
+} from "../../../shared/src/multiplayer.js";
+import {
+  COPPER_MATCH_COUNTDOWN_MS,
+  COPPER_MATCH_ORDER_MS,
+  COPPER_MATCH_ROUND_MS,
+} from "../../../shared/src/multiplayer.js";
+import {
+  createCookProgress,
+  DISHES,
+  makeSequence,
+  scoreCookOrder,
+  submitCookKey,
+  type CookKey,
+  type CookProgress,
+  type DishDefinition,
+} from "../../../shared/src/cookOff.js";
 import { getRegionObstacles, PLAYER_BODY, type AABB, type Region } from "../../../shared/src/worldCollision.js";
 import { isPvpWeaponId, isInPvpAttack, knockbackVelocity, PVP_WEAPON_RULES } from "./PvpRules.js";
 
@@ -208,6 +231,68 @@ function registeredHomeSpawn(value: unknown): { x: number; y: number } {
   return { x: spawn.x, y: spawn.y };
 }
 
+// ---------------------------------------------------------------------------
+// Online competitive Copper Ladle: authoritative match state.
+//
+// The server owns the round timer, sequence generation, input validation and
+// scoring (reusing ./cookOff.ts unchanged). Clients only predict locally and
+// send discrete inputs; they never assert scores or decide match timing.
+// ---------------------------------------------------------------------------
+
+interface MatchPlayerState {
+  readonly sessionId: string;
+  readonly stationId: number;
+  readonly name: string;
+  seed: number;
+  dish: DishDefinition;
+  progress: CookProgress;
+  orderMs: number;
+  orderIndex: number;
+  score: number;
+  served: number;
+  correctInputs: number;
+  incorrectInputs: number;
+  bestRoundCombo: number;
+  lastInputSeq: number;
+  lastEventSeq: number;
+  lastProgressEventSeq: number;
+  lastSentIndex: number;
+  lastSentScore: number;
+  lastSentCombo: number;
+  lastSentMistakes: number;
+  lastSentServed: number;
+}
+
+interface ActiveMatch {
+  readonly matchId: number;
+  phase: CopperMatchPhase;
+  readonly players: [MatchPlayerState, MatchPlayerState];
+  readonly startAt: number;
+  readonly endsAt: number;
+  lastTickAt: number;
+}
+
+interface ReadyCandidate {
+  readonly id: string;
+  readonly player: InstanceType<typeof MossvalePlayer>;
+}
+
+// Deterministic per-order generation, byte-for-byte identical to the client's
+// CopperLadleCookOff.newOrder so server replay and client prediction agree.
+function createMatchOrder(
+  seed: number,
+  roundMs: number,
+): { seed: number; dish: DishDefinition; expected: CookKey[]; orderMs: number } {
+  const nextSeed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  const dish = DISHES[nextSeed % DISHES.length]!;
+  const length = Math.min(10, dish.sequenceLength + Math.floor((COPPER_MATCH_ROUND_MS - roundMs) / 30_000));
+  return { seed: nextSeed, dish, expected: makeSequence(nextSeed, length), orderMs: COPPER_MATCH_ORDER_MS };
+}
+
+function isCopperCookInput(value: unknown): value is CopperCookInput {
+  return value === "SERVE" || value === "W" || value === "A" || value === "S" || value === "D";
+}
+
 export const MossvalePlayer = schema({
   x: t.number().default(600),
   y: t.number().default(510),
@@ -242,6 +327,9 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
   private readonly invulnerableUntil = new Map<string, number>();
   private readonly knockbacks = new Map<string, KnockbackState>();
   private readonly respawnAt = new Map<string, number>();
+  private readonly readySessions = new Set<string>();
+  private activeMatch: ActiveMatch | null = null;
+  private matchSeq = 0;
 
   override onCreate(): void {
     this.setPrivate(true);
@@ -391,6 +479,41 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.onMessage("copper:release", (client) => {
       const player = this.state.players.get(client.sessionId);
       if (player !== undefined) player.copperStation = -1;
+      this.readySessions.delete(client.sessionId);
+      const match = this.activeMatch;
+      if (match === null) return;
+      const index = match.players.findIndex((entry) => entry.sessionId === client.sessionId);
+      if (index < 0) return;
+      if (match.phase === "finished") {
+        this.activeMatch = null;
+        return;
+      }
+      // Leaving the station mid-match is a forfeit: the opponent wins.
+      const opponent = match.players[1 - index]!;
+      this.finishMatch(match, Date.now(), opponent.sessionId);
+    });
+
+    this.onMessage("copper:ready", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      if (values.ready === false) {
+        this.readySessions.delete(client.sessionId);
+        return;
+      }
+      this.markReady(client.sessionId);
+    });
+
+    this.onMessage("copper:rematch", (client) => {
+      // A finished match is cleared immediately, so a rematch is simply
+      // re-entering the ready queue for a fresh match (new matchId).
+      this.markReady(client.sessionId);
+    });
+
+    this.onMessage("copper:input", (client, payload: unknown) => {
+      this.handleCookInput(client, payload);
+    });
+
+    this.onMessage("copper:sync", (client) => {
+      this.sendSyncResult(client);
     });
   }
 
@@ -434,6 +557,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.invulnerableUntil.delete(client.sessionId);
     this.knockbacks.delete(client.sessionId);
     this.respawnAt.delete(client.sessionId);
+    this.readySessions.delete(client.sessionId);
+    const match = this.activeMatch;
+    if (match !== null && match.players.some((p) => p.sessionId === client.sessionId)) {
+      this.abortMatch(match, "disconnect");
+    }
   }
 
   private resolvePlayerAttack(client: Client, requestId: number, ability: boolean): void {
@@ -551,6 +679,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         bounds,
       );
     }
+    this.tickMatch(now);
   }
 
   // Axis-separated AABB resolution against the player's authoritative feet
@@ -572,5 +701,353 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     );
     player.x = resolved.x;
     player.y = resolved.y;
+  }
+
+  // --- Online competitive Copper Ladle coordinator -------------------------
+
+  private markReady(sessionId: string): void {
+    if (this.activeMatch !== null) return;
+    const player = this.state.players.get(sessionId);
+    if (player === undefined || player.dead || player.region !== "mossvale" || player.copperStation < 0) return;
+    this.readySessions.add(sessionId);
+    this.tryStartMatch();
+  }
+
+  private tryStartMatch(): void {
+    if (this.activeMatch !== null || this.readySessions.size < 2) return;
+    const candidates: ReadyCandidate[] = [];
+    for (const id of this.readySessions) {
+      const player = this.state.players.get(id);
+      if (player === undefined || player.dead || player.region !== "mossvale" || player.copperStation < 0) {
+        this.readySessions.delete(id);
+        continue;
+      }
+      candidates.push({ id, player });
+    }
+    let first: ReadyCandidate | null = null;
+    let second: ReadyCandidate | null = null;
+    for (let i = 0; i < candidates.length && first === null; i += 1) {
+      for (let j = i + 1; j < candidates.length; j += 1) {
+        if (candidates[i]!.player.copperStation !== candidates[j]!.player.copperStation) {
+          first = candidates[i]!;
+          second = candidates[j]!;
+          break;
+        }
+      }
+    }
+    if (first === null || second === null) return;
+    this.readySessions.delete(first.id);
+    this.readySessions.delete(second.id);
+    this.createMatch(first, second);
+  }
+
+  private createMatch(first: ReadyCandidate, second: ReadyCandidate): void {
+    const now = Date.now();
+    const matchId = ++this.matchSeq;
+    const build = (candidate: ReadyCandidate, index: number): MatchPlayerState => {
+      const seed = (Math.imul(matchId, 2246822519) + Math.imul(index + 1, 3266489917) + (candidate.player.x | 0)) >>> 0;
+      const order = createMatchOrder(seed, COPPER_MATCH_ROUND_MS);
+      return {
+        sessionId: candidate.id,
+        stationId: candidate.player.copperStation,
+        name: candidate.player.name,
+        seed: order.seed,
+        dish: order.dish,
+        progress: createCookProgress(order.expected),
+        orderMs: order.orderMs,
+        orderIndex: 0,
+        score: 0,
+        served: 0,
+        correctInputs: 0,
+        incorrectInputs: 0,
+        bestRoundCombo: 0,
+        lastInputSeq: 0,
+        lastEventSeq: 0,
+        lastProgressEventSeq: 0,
+        lastSentIndex: -1,
+        lastSentScore: -1,
+        lastSentCombo: -1,
+        lastSentMistakes: -1,
+        lastSentServed: -1,
+      };
+    };
+    const match: ActiveMatch = {
+      matchId,
+      phase: "countdown",
+      players: [build(first, 0), build(second, 1)],
+      startAt: now + COPPER_MATCH_COUNTDOWN_MS,
+      endsAt: now + COPPER_MATCH_COUNTDOWN_MS + COPPER_MATCH_ROUND_MS,
+      lastTickAt: now,
+    };
+    this.activeMatch = match;
+    this.sendToMatchPlayers(match, "copper:match", this.matchStateMessage(match, now));
+    for (const p of match.players) {
+      // Each player gets their own authoritative first order + progress...
+      this.sendOrder(match, p, now);
+      this.sendProgress(match, p, "order", now);
+      // ...and the opponent gets the matching view of it.
+      this.sendOpponent(match, p, "order");
+    }
+  }
+
+  private matchStateMessage(match: ActiveMatch, serverTime: number): {
+    matchId: number;
+    phase: CopperMatchPhase;
+    players: CopperMatchPlayerInfo[];
+    startAt: number;
+    endsAt: number;
+    serverTime: number;
+  } {
+    return {
+      matchId: match.matchId,
+      phase: match.phase,
+      players: match.players.map((p) => ({ sessionId: p.sessionId, stationId: p.stationId, name: p.name })),
+      startAt: match.startAt,
+      endsAt: match.endsAt,
+      serverTime,
+    };
+  }
+
+  private sendToMatchPlayers(match: ActiveMatch, type: string, message: unknown): void {
+    for (const p of match.players) {
+      const client = this.clients.get(p.sessionId);
+      if (client !== undefined) client.send(type, message);
+    }
+  }
+
+  private sendOpponent(match: ActiveMatch, actor: MatchPlayerState, ev: CopperProgressEvent): void {
+    const opponent = match.players[0] === actor ? match.players[1]! : match.players[0]!;
+    const client = this.clients.get(opponent.sessionId);
+    actor.lastEventSeq += 1;
+    const changed = actor.progress.index !== actor.lastSentIndex ||
+      actor.score !== actor.lastSentScore ||
+      actor.progress.combo !== actor.lastSentCombo ||
+      actor.progress.mistakes !== actor.lastSentMistakes ||
+      actor.served !== actor.lastSentServed;
+    // Always deliver discrete events; skip only redundant unchanged snapshots.
+    if (!changed && ev !== "order" && ev !== "serve" && ev !== "recover") return;
+    actor.lastSentIndex = actor.progress.index;
+    actor.lastSentScore = actor.score;
+    actor.lastSentCombo = actor.progress.combo;
+    actor.lastSentMistakes = actor.progress.mistakes;
+    actor.lastSentServed = actor.served;
+    if (client === undefined) return;
+    const orderChanged = ev === "order";
+    client.send("copper:opponent", {
+      matchId: match.matchId,
+      sessionId: actor.sessionId,
+      orderIndex: actor.orderIndex,
+      // Sequence/dish only ride along on order changes to stay compact.
+      ...(orderChanged ? { dishId: actor.dish.id, sequence: actor.progress.expected } : {}),
+      score: actor.score,
+      combo: actor.progress.combo,
+      index: actor.progress.index,
+      expectedLen: actor.progress.expected.length,
+      mistakes: actor.progress.mistakes,
+      served: actor.served,
+      ev,
+      evSeq: actor.lastEventSeq,
+    });
+  }
+
+  // Authoritative order to the acting player (match start + every new order).
+  private sendOrder(match: ActiveMatch, actor: MatchPlayerState, serverTime: number): void {
+    const client = this.clients.get(actor.sessionId);
+    if (client === undefined) return;
+    client.send("copper:order", {
+      matchId: match.matchId,
+      orderIndex: actor.orderIndex,
+      dishId: actor.dish.id,
+      sequence: actor.progress.expected,
+      expectedLen: actor.progress.expected.length,
+      orderEndsAt: serverTime + Math.max(0, actor.orderMs),
+      serverTime,
+    });
+  }
+
+  // Authoritative progress acknowledgement to the acting player.
+  private sendProgress(match: ActiveMatch, actor: MatchPlayerState, ev: CopperProgressEvent, serverTime: number): void {
+    actor.lastProgressEventSeq += 1;
+    const client = this.clients.get(actor.sessionId);
+    if (client === undefined) return;
+    client.send("copper:progress", {
+      matchId: match.matchId,
+      score: actor.score,
+      combo: actor.progress.combo,
+      bestCombo: actor.bestRoundCombo,
+      index: actor.progress.index,
+      mistakes: actor.progress.mistakes,
+      served: actor.served,
+      recoveryRemainingMs: Math.max(0, actor.progress.recoveryUntilMs - serverTime),
+      ev,
+      evSeq: actor.lastProgressEventSeq,
+      serverTime,
+    });
+  }
+
+  // Recover a client's current match/order/progress/opponent view on demand.
+  private sendSyncResult(client: Client): void {
+    const match = this.activeMatch;
+    const self = match?.players.find((p) => p.sessionId === client.sessionId) ?? undefined;
+    if (match === null || self === undefined) {
+      client.send("copper:sync-result", { active: false });
+      return;
+    }
+    const opponent = match.players[0] === self ? match.players[1]! : match.players[0]!;
+    const now = Date.now();
+    client.send("copper:sync-result", {
+      active: true,
+      match: this.matchStateMessage(match, now),
+      order: {
+        matchId: match.matchId,
+        orderIndex: self.orderIndex,
+        dishId: self.dish.id,
+        sequence: self.progress.expected,
+        expectedLen: self.progress.expected.length,
+        orderEndsAt: now + Math.max(0, self.orderMs),
+        serverTime: now,
+      },
+      progress: {
+        matchId: match.matchId,
+        score: self.score,
+        combo: self.progress.combo,
+        bestCombo: self.bestRoundCombo,
+        index: self.progress.index,
+        mistakes: self.progress.mistakes,
+        served: self.served,
+        recoveryRemainingMs: Math.max(0, self.progress.recoveryUntilMs - now),
+        ev: "order" as CopperProgressEvent,
+        evSeq: self.lastProgressEventSeq,
+        serverTime: now,
+      },
+      opponent: {
+        matchId: match.matchId,
+        sessionId: opponent.sessionId,
+        orderIndex: opponent.orderIndex,
+        dishId: opponent.dish.id,
+        sequence: opponent.progress.expected,
+        score: opponent.score,
+        combo: opponent.progress.combo,
+        index: opponent.progress.index,
+        expectedLen: opponent.progress.expected.length,
+        mistakes: opponent.progress.mistakes,
+        served: opponent.served,
+        ev: "order" as CopperProgressEvent,
+        evSeq: opponent.lastEventSeq,
+      },
+    });
+  }
+
+  private handleCookInput(client: Client, payload: unknown): void {
+    if (typeof payload !== "object" || payload === null) return;
+    const values = payload as Record<string, unknown>;
+    const matchId = values.matchId;
+    const seq = values.seq;
+    const key = values.key;
+    if (typeof matchId !== "number" || !Number.isSafeInteger(matchId) ||
+      typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 ||
+      !isCopperCookInput(key)) return;
+    const match = this.activeMatch;
+    // Reject stale messages from any previous round.
+    if (match === null || match.matchId !== matchId || match.phase !== "playing") return;
+    const actor = match.players.find((p) => p.sessionId === client.sessionId);
+    if (actor === undefined) return;
+    // Reject duplicate / out-of-order inputs for this player.
+    if (seq <= actor.lastInputSeq) return;
+    actor.lastInputSeq = seq;
+    const now = Date.now();
+
+    if (key === "SERVE") {
+      if (actor.progress.index >= actor.progress.expected.length) {
+        const orderScore = scoreCookOrder(actor.dish, actor.progress, Math.max(0, actor.orderMs) / 1000);
+        actor.score += orderScore;
+        actor.served += 1;
+        this.sendOpponent(match, actor, "serve");
+        this.nextOrder(match, actor, now);
+      }
+      return;
+    }
+
+    const result = submitCookKey(actor.progress, key, now);
+    if (!result.accepted) return;
+    actor.progress = result.progress;
+    if (result.correct) {
+      actor.correctInputs += 1;
+      actor.bestRoundCombo = Math.max(actor.bestRoundCombo, actor.progress.combo);
+      this.sendProgress(match, actor, "correct", now);
+      this.sendOpponent(match, actor, "correct");
+    } else {
+      actor.incorrectInputs += 1;
+      const ev: CopperProgressEvent = result.recoveryStarted ? "recover" : "mistake";
+      this.sendProgress(match, actor, ev, now);
+      this.sendOpponent(match, actor, ev);
+    }
+  }
+
+  private nextOrder(match: ActiveMatch, actor: MatchPlayerState, now: number): void {
+    const roundMs = Math.max(0, match.endsAt - now);
+    const order = createMatchOrder(actor.seed, roundMs);
+    actor.seed = order.seed;
+    actor.dish = order.dish;
+    actor.orderMs = order.orderMs;
+    actor.orderIndex += 1;
+    actor.progress = createCookProgress(order.expected);
+    this.sendOrder(match, actor, now);
+    this.sendProgress(match, actor, "order", now);
+    this.sendOpponent(match, actor, "order");
+  }
+
+  private finishMatch(match: ActiveMatch, now: number, forcedWinnerId?: string): void {
+    if (match.phase === "finished") return;
+    match.phase = "finished";
+    const results: CopperMatchResultPlayer[] = match.players.map((p) => ({
+      sessionId: p.sessionId,
+      score: p.score,
+      served: p.served,
+      bestCombo: p.bestRoundCombo,
+      accuracy: Math.round(100 * p.correctInputs / Math.max(1, p.correctInputs + p.incorrectInputs)),
+    }));
+    let winnerId: string | null;
+    if (forcedWinnerId !== undefined) winnerId = forcedWinnerId;
+    else if (results[0]!.score !== results[1]!.score) {
+      winnerId = results[0]!.score > results[1]!.score ? results[0]!.sessionId : results[1]!.sessionId;
+    } else winnerId = null;
+    this.sendToMatchPlayers(match, "copper:results", { matchId: match.matchId, players: results, winnerId });
+    // Clear immediately so a rematch simply re-enters the ready queue and other
+    // players are never blocked by a lingering finished match.
+    if (this.activeMatch === match) this.activeMatch = null;
+    void now;
+  }
+
+  private abortMatch(match: ActiveMatch, reason: CopperMatchAbortReason): void {
+    if (this.activeMatch !== match) return;
+    // Free both participants' stations so neither is stuck "occupying" a bay.
+    for (const p of match.players) {
+      const player = this.state.players.get(p.sessionId);
+      if (player !== undefined) player.copperStation = -1;
+    }
+    this.sendToMatchPlayers(match, "copper:aborted", { matchId: match.matchId, reason });
+    this.activeMatch = null;
+  }
+
+  private tickMatch(now: number): void {
+    const match = this.activeMatch;
+    if (match === null || match.phase === "finished") return;
+    if (match.phase === "countdown") {
+      if (now < match.startAt) return;
+      match.phase = "playing";
+      match.lastTickAt = now;
+      this.sendToMatchPlayers(match, "copper:match", this.matchStateMessage(match, now));
+      return;
+    }
+    const dt = Math.max(0, now - match.lastTickAt);
+    match.lastTickAt = now;
+    if (dt > 0) {
+      for (const p of match.players) p.orderMs = Math.max(0, p.orderMs - dt);
+    }
+    for (const p of match.players) {
+      if (p.orderMs === 0) this.nextOrder(match, p, now);
+    }
+    if (now >= match.endsAt) this.finishMatch(match, now);
   }
 }

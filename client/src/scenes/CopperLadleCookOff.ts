@@ -1,5 +1,16 @@
 import Phaser from "phaser";
-import { COPPER_LADLE_STATION_APPROACHES } from "../../../shared/src/multiplayer.js";
+import {
+  COPPER_LADLE_STATION_APPROACHES,
+  type CopperCookInput,
+  type CopperMatchAborted,
+  type CopperMatchPhase,
+  type CopperMatchResults,
+  type CopperMatchStateMessage,
+  type CopperOpponentProgress,
+  type CopperOrderMessage,
+  type CopperProgressMessage,
+  type CopperSyncResult,
+} from "../../../shared/src/multiplayer.js";
 import {
   DISHES,
   createCookProgress,
@@ -11,6 +22,16 @@ import {
   type CookProgress,
   type DishDefinition,
 } from "../../../shared/src/cookOff.js";
+
+// Bridge to the multiplayer transport, implemented by FoundationScene. Keeps the
+// cook-off free of any direct Colyseus dependency.
+export interface CopperOnlineBridge {
+  readonly ownSessionId: string;
+  ready(ready: boolean): void;
+  sendInput(matchId: number, key: CopperCookInput): void;
+  rematch(): void;
+  sync(): void;
+}
 
 const STATIONS = COPPER_LADLE_STATION_APPROACHES.map(({ x, y }) => ({ x, y: y - 62 }));
 const QUEUE_X = [1240, 1330, 1420, 1510, 1600, 1685] as const;
@@ -90,6 +111,39 @@ export class CopperLadleCookOff {
   private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin;
   private readonly keyHandler = (event: KeyboardEvent): void => this.onKey(event);
 
+  // --- Online competitive mode (server-authoritative) ---
+  private competitive = false;
+  private bridge: CopperOnlineBridge | null = null;
+  private matchId = 0;
+  private phase: "waiting" | CopperMatchPhase = "waiting";
+  private serverOffset = 0;
+  private startAt = 0;
+  private endsAt = 0;
+  private orderEndsAt = 0;
+  private ownSeq: CookKey[] = [];
+  private ownScore = 0;
+  private ownCombo = 0;
+  private ownBestCombo = 0;
+  private ownMistakes = 0;
+  private ownServed = 0;
+  private recoveryRemainingMs = 0;
+  private readySelf = false;
+  private readyOpp = false;
+  private oppName = "Opponent";
+  private oppScore = 0;
+  private oppCombo = 0;
+  private oppIndex = 0;
+  private oppMistakes = 0;
+  private oppServed = 0;
+  private oppSeq: CookKey[] = [];
+  private oppOrderIndex = 0;
+  private results: CopperMatchResults | null = null;
+  private countdownText: Phaser.GameObjects.Text | null = null;
+  private opponentPanel: Phaser.GameObjects.Container | null = null;
+  private opponentHeader: Phaser.GameObjects.Text | null = null;
+  private opponentStats: Phaser.GameObjects.Text | null = null;
+  private opponentArrows: Phaser.GameObjects.Text | null = null;
+
   constructor(
     private readonly scene: Phaser.Scene,
     private readonly player: Phaser.GameObjects.Sprite,
@@ -134,6 +188,7 @@ export class CopperLadleCookOff {
     if (!this.active) return;
     this.keyboard.off("keydown", this.keyHandler);
     this.setEscapeHandler(null);
+    if (this.competitive && this.bridge !== null) this.bridge.ready(false);
     this.active = false;
     this.running = false;
     this.releaseStation();
@@ -146,11 +201,20 @@ export class CopperLadleCookOff {
     this.status?.destroy();
     this.stats?.destroy();
     this.timerText?.destroy();
+    this.countdownText?.destroy();
+    this.opponentPanel?.destroy(true);
     this.steam.forEach((particle) => particle.destroy());
     this.ingredientBits.forEach((piece) => piece.destroy());
     this.sequence = this.recipePlate = this.customerBubble = null;
     this.hudPanel = null;
     this.reactionText = null;
+    this.countdownText = null;
+    this.opponentPanel = null;
+    this.opponentHeader = this.opponentStats = this.opponentArrows = null;
+    this.competitive = false;
+    this.bridge = null;
+    this.results = null;
+    this.oppSeq = [];
     this.recovering = false;
     this.dishName = this.status = this.stats = this.timerText = null;
     this.customers.forEach((customer) => {
@@ -166,6 +230,13 @@ export class CopperLadleCookOff {
   update(delta: number): void {
     if (!this.active) return;
     this.elapsed += delta;
+    if (this.competitive) {
+      this.updateCompetitive(delta);
+      this.positionSequence();
+      this.updateQueue(delta);
+      this.updateSteam(delta);
+      return;
+    }
     this.positionSequence();
     this.updateQueue(delta);
     this.updateSteam(delta);
@@ -278,6 +349,10 @@ export class CopperLadleCookOff {
     this.handledKeyEvents.add(event);
     if (!this.active) return;
     const keyName = event.key.toLowerCase();
+    if (this.competitive) {
+      this.onCompetitiveKey(event, keyName);
+      return;
+    }
     if (keyName === "escape") {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -522,6 +597,320 @@ export class CopperLadleCookOff {
     this.customerBubble?.setVisible(false);
     this.sequence?.removeAll(true);
     this.showNotice(`Copper Ladle round finished: ${this.score} points, ${this.served} guests served.`);
+  }
+
+  // === Online competitive mode (server-authoritative) ======================
+
+  openCompetitive(stationIndex: number, bridge: CopperOnlineBridge): void {
+    if (this.active) return;
+    const station = STATIONS[stationIndex];
+    if (station === undefined) return;
+    this.competitive = true;
+    this.bridge = bridge;
+    this.active = true;
+    this.running = false;
+    this.laneX = station.x;
+    this.stationY = station.y;
+    this.matchId = 0;
+    this.phase = "waiting";
+    this.serverOffset = 0;
+    this.startAt = this.endsAt = this.orderEndsAt = 0;
+    this.orderIndex = 0;
+    this.ownScore = this.ownCombo = this.ownBestCombo = this.ownMistakes = this.ownServed = 0;
+    this.recoveryRemainingMs = 0;
+    this.readySelf = this.readyOpp = false;
+    this.oppName = "Opponent";
+    this.oppScore = this.oppCombo = this.oppIndex = this.oppMistakes = this.oppServed = 0;
+    this.oppSeq = [];
+    this.oppOrderIndex = 0;
+    this.results = null;
+    this.roundMs = ROUND_MS;
+    this.orderMs = ORDER_MS;
+    this.score = 0;
+    this.served = 0;
+    this.bestRoundCombo = 0;
+    this.progress = undefined as unknown as CookProgress;
+    this.createInWorldPresentation();
+    this.createCompetitiveOverlays();
+    this.setEscapeHandler(() => this.close());
+    this.keyboard.on("keydown", this.keyHandler);
+    this.updateReadyUI();
+    this.showNotice("The Copper Ladle is ready. Press Space to ready up for a duel.");
+    bridge.sync();
+  }
+
+  private createCompetitiveOverlays(): void {
+    const depth = 12_000;
+    const bounds = this.scene.scale.gameSize;
+    this.countdownText = this.scene.add.text(bounds.width / 2, bounds.height / 2 - 40, "", {
+      fontFamily: "Georgia, serif", fontSize: "64px", fontStyle: "bold", color: "#ffe0a1",
+      stroke: "#5c3026", strokeThickness: 6,
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(depth + 30).setVisible(false);
+
+    const panelW = 224;
+    const bg = this.scene.add.rectangle(0, 0, panelW, 92, 0x1d2b25, 0.9)
+      .setOrigin(0).setStrokeStyle(2, 0xc18a50, 0.9);
+    this.opponentHeader = this.scene.add.text(12, 10, "Opponent", {
+      fontFamily: "Georgia, serif", fontSize: "13px", fontStyle: "bold", color: "#f1d8a6",
+    });
+    this.opponentStats = this.scene.add.text(12, 30, "", {
+      fontFamily: "Georgia, serif", fontSize: "11px", color: "#f6e8c8", wordWrap: { width: panelW - 24 },
+    });
+    this.opponentArrows = this.scene.add.text(12, 52, "", {
+      fontFamily: "Arial, sans-serif", fontSize: "16px", fontStyle: "bold", color: "#ffe5a8",
+    });
+    this.opponentPanel = this.scene.add.container(16, 16).setScrollFactor(0).setDepth(depth + 20);
+    this.opponentPanel.add([bg, this.opponentHeader, this.opponentStats, this.opponentArrows]);
+  }
+
+  private comboLabel(combo: number): string {
+    if (combo >= 20) return "UNREAL";
+    if (combo >= 15) return "INSANE";
+    if (combo >= 10) return "CRAZY";
+    if (combo >= 5) return "NICE";
+    return "COOL";
+  }
+
+  private updateReadyUI(): void {
+    if (this.phase === "waiting") {
+      this.status?.setText(this.readySelf ? "Ready! Waiting for opponent…" : "Press Space to ready up   •   Esc — leave");
+    }
+    this.updateOpponentPanel();
+  }
+
+  private updateOpponentPanel(): void {
+    if (this.opponentHeader === null || this.opponentStats === null || this.opponentArrows === null) return;
+    this.opponentHeader.setText(this.oppName);
+    if (this.phase === "waiting") {
+      this.opponentStats.setText(this.readyOpp ? "Ready" : "Not ready");
+      this.opponentArrows.setText("");
+      return;
+    }
+    this.opponentStats.setText(`${this.oppScore} pts  ·  combo ${this.oppCombo}  ·  ${this.oppMistakes} mistakes`);
+    this.opponentArrows.setText(this.oppSeq.map((key, index) => (index < this.oppIndex ? "✓" : ARROWS[key])).join(" "));
+  }
+
+  applyMatchState(message: CopperMatchStateMessage): void {
+    if (this.matchId !== 0 && message.matchId !== this.matchId) return;
+    this.matchId = message.matchId;
+    this.phase = message.phase;
+    this.serverOffset = message.serverTime - Date.now();
+    this.startAt = message.startAt;
+    this.endsAt = message.endsAt;
+    const opponent = message.players.find((p) => p.sessionId !== this.bridge?.ownSessionId);
+    if (opponent !== undefined) this.oppName = opponent.name;
+    if (message.phase === "countdown") {
+      this.running = false;
+      this.status?.setText("Get ready…");
+    } else if (message.phase === "playing") {
+      this.running = true;
+      this.countdownText?.setVisible(false);
+      this.status?.setText("Follow the arrows. Press Space to serve.");
+    }
+    this.updateOpponentPanel();
+  }
+
+  applyOrder(message: CopperOrderMessage): void {
+    if (message.matchId !== this.matchId) return;
+    this.orderIndex = message.orderIndex;
+    this.orderEndsAt = message.orderEndsAt;
+    this.serverOffset = message.serverTime - Date.now();
+    this.ownSeq = message.sequence as CookKey[];
+    this.progress = createCookProgress(this.ownSeq);
+    this.ownCombo = 0;
+    this.ownMistakes = 0;
+    this.recovering = false;
+    this.recoveryRemainingMs = 0;
+    this.dish = DISHES.find((entry) => entry.id === message.dishId) ?? DISHES[0]!;
+    this.dishName?.setText(`${this.dish.name}  ·  ${this.dish.baseScore} pts`);
+    const request = this.customerBubble?.getAt(1);
+    if (request instanceof Phaser.GameObjects.Text) request.setText(this.dish.name.toUpperCase());
+    this.customerBubble?.setVisible(true);
+    this.setFoodAppearance();
+    this.renderSequence();
+    this.updateStats();
+  }
+
+  applyProgress(message: CopperProgressMessage): void {
+    if (message.matchId !== this.matchId) return;
+    this.ownScore = message.score;
+    this.ownCombo = message.combo;
+    this.ownBestCombo = message.bestCombo;
+    this.ownMistakes = message.mistakes;
+    this.ownServed = message.served;
+    this.recoveryRemainingMs = message.recoveryRemainingMs;
+    if (this.progress !== undefined) {
+      this.progress = {
+        ...this.progress,
+        index: message.index,
+        combo: message.combo,
+        mistakes: message.mistakes,
+        bestCombo: Math.max(this.progress.bestCombo, message.bestCombo),
+      };
+    }
+    this.score = message.score;
+    this.served = message.served;
+    this.bestRoundCombo = message.bestCombo;
+    if (message.ev === "correct") {
+      this.playConfirm(message.combo);
+      this.showReaction(this.comboLabel(message.combo));
+      this.animateIngredientProgress();
+    } else if (message.ev === "recover") {
+      this.playMistake(3);
+      this.showReaction("Yuck!");
+      this.animateMistakeRecovery();
+      this.recovering = true;
+    } else if (message.ev === "mistake") {
+      this.playMistake(2);
+      this.showReaction("Ouch!");
+    }
+    this.renderSequence(message.ev === "correct");
+    this.updateStats();
+    this.updateOpponentPanel();
+  }
+
+  applyOpponent(message: CopperOpponentProgress): void {
+    if (message.matchId !== this.matchId) return;
+    this.oppScore = message.score;
+    this.oppCombo = message.combo;
+    this.oppIndex = message.index;
+    this.oppMistakes = message.mistakes;
+    this.oppServed = message.served;
+    this.oppOrderIndex = message.orderIndex;
+    if (message.sequence !== undefined) this.oppSeq = message.sequence as CookKey[];
+    this.updateOpponentPanel();
+  }
+
+  applyResults(message: CopperMatchResults): void {
+    if (message.matchId !== this.matchId) return;
+    this.results = message;
+    this.running = false;
+    this.phase = "finished";
+    this.countdownText?.setVisible(false);
+    const mine = message.players.find((p) => p.sessionId === this.bridge?.ownSessionId);
+    const theirs = message.players.find((p) => p.sessionId !== this.bridge?.ownSessionId);
+    const draw = message.winnerId === null;
+    const won = message.winnerId === this.bridge?.ownSessionId;
+    this.dishName?.setText("ROUND COMPLETE");
+    this.status?.setText(`${draw ? "Draw!" : won ? "You win!" : "You lose"}   ${mine?.score ?? 0} – ${theirs?.score ?? 0}\nSpace — rematch   •   Esc — leave`);
+    this.timerText?.setText("00:00");
+    this.sequence?.removeAll(true);
+    this.customerBubble?.setVisible(false);
+    this.showNotice(draw ? "The cook-off ended in a draw." : won ? "You won the Copper Ladle cook-off!" : "Your opponent won the cook-off.");
+    this.updateOpponentPanel();
+  }
+
+  applyAborted(message: CopperMatchAborted): void {
+    if (message.matchId !== this.matchId) return;
+    this.running = false;
+    this.phase = "waiting";
+    this.matchId = 0;
+    this.results = null;
+    this.readySelf = this.readyOpp = false;
+    this.countdownText?.setVisible(false);
+    this.sequence?.removeAll(true);
+    this.oppSeq = [];
+    this.updateReadyUI();
+    this.showNotice("The cook-off was cancelled. Press Space to ready up again.");
+  }
+
+  applySync(result: CopperSyncResult): void {
+    if (!result.active) return;
+    if (result.match !== undefined) this.applyMatchState(result.match);
+    if (result.order !== undefined) this.applyOrder(result.order);
+    if (result.progress !== undefined) this.applyProgress(result.progress);
+    if (result.opponent !== undefined) this.applyOpponent(result.opponent);
+  }
+
+  handleDisconnect(): void {
+    if (!this.competitive) return;
+    this.applyAborted({ matchId: this.matchId, reason: "disconnect" });
+  }
+
+  private resetForRematch(): void {
+    this.running = false;
+    this.phase = "waiting";
+    this.results = null;
+    this.readySelf = this.readyOpp = false;
+    this.matchId = 0;
+    this.ownScore = this.ownCombo = this.ownBestCombo = this.ownMistakes = this.ownServed = 0;
+    this.score = 0;
+    this.served = 0;
+    this.bestRoundCombo = 0;
+    this.oppScore = this.oppCombo = this.oppIndex = this.oppMistakes = this.oppServed = 0;
+    this.oppSeq = [];
+    this.oppOrderIndex = 0;
+    this.recoveryRemainingMs = 0;
+    this.recovering = false;
+    this.countdownText?.setVisible(false);
+    this.progress = undefined as unknown as CookProgress;
+    this.sequence?.removeAll(true);
+    this.updateReadyUI();
+  }
+
+  private updateCompetitive(delta: number): void {
+    const now = Date.now() + this.serverOffset;
+    if (this.phase === "countdown") {
+      if (now >= this.startAt) {
+        this.phase = "playing";
+        this.running = true;
+        this.countdownText?.setVisible(false);
+        this.status?.setText("Follow the arrows. Press Space to serve.");
+      } else if (this.countdownText !== null) {
+        const remaining = this.startAt - now;
+        this.countdownText.setVisible(true).setText(String(Math.max(1, Math.ceil(remaining / 1000))));
+      }
+    }
+    if (this.running && this.phase === "playing") {
+      this.roundMs = Math.max(0, this.endsAt - now);
+      this.orderMs = Math.max(0, this.orderEndsAt - now);
+      this.updateTimer();
+      if (this.recoveryRemainingMs > 0) {
+        this.recoveryRemainingMs = Math.max(0, this.recoveryRemainingMs - delta);
+        if (this.recoveryRemainingMs === 0) {
+          this.recovering = false;
+          this.status?.setText("Back to the recipe — follow the highlighted arrow.");
+          this.renderSequence();
+        } else {
+          this.status?.setText(`Recovering… ${(this.recoveryRemainingMs / 1000).toFixed(1)}s`);
+        }
+      }
+    }
+  }
+
+  private onCompetitiveKey(event: KeyboardEvent, keyName: string): void {
+    if (keyName === "escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.close();
+      this.showNotice("You stepped away from the Copper Ladle.");
+      return;
+    }
+    if (keyName === " " || keyName === "enter") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (this.phase === "finished") {
+        this.resetForRematch();
+        this.bridge?.rematch();
+        return;
+      }
+      if (this.phase === "waiting") {
+        this.readySelf = !this.readySelf;
+        this.bridge?.ready(this.readySelf);
+        this.updateReadyUI();
+        return;
+      }
+      if (this.running && this.progress !== undefined && this.progress.index >= this.progress.expected.length) {
+        this.bridge?.sendInput(this.matchId, "SERVE");
+      }
+      return;
+    }
+    const key = keyName.toUpperCase() as CookKey;
+    if (key === "W" || key === "A" || key === "S" || key === "D") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (this.running && !event.repeat) this.bridge?.sendInput(this.matchId, key);
+    }
   }
 }
 
