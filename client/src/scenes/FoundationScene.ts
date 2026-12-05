@@ -506,7 +506,9 @@ export class FoundationScene extends Phaser.Scene {
       this.multiplayer.isConnected
         ? (enemyId, ability) => this.multiplayer.sendEnemyAttack(enemyId, ability)
         : undefined,
-      (amount) => this.multiplayer.sendHeal(amount),
+      this.multiplayer.isConnected
+        ? (amount: number) => this.multiplayer.sendHeal(amount)
+        : undefined,
     );
     this.enemyUnsubscribers.push(
       this.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),

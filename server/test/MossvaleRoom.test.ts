@@ -251,14 +251,14 @@ test("multiplayer shares authoritative enemies and doubles ordinary population",
   }
 });
 
-function waitFor(assertion: () => boolean, timeoutMs = 1500): Promise<void> {
+function waitFor(assertion: () => boolean, timeoutMs = 1500, label = "condition"): Promise<void> {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const poll = (): void => {
       if (assertion()) {
         resolve();
       } else if (Date.now() - startedAt >= timeoutMs) {
-        reject(new Error("Timed out waiting for the Colyseus room state."));
+        reject(new Error(`Timed out waiting for ${label}.`));
       } else {
         setTimeout(poll, 20);
       }
@@ -429,6 +429,54 @@ test("gale:start is rejected away from the Stormspire portal", async () => {
     const after = await nextSnapshot(host);
     assert.equal(after.enemies.length, base.enemies.length, "no encounter enemies spawned");
     assert.equal(host.state.players.get(host.sessionId)?.region, "mossvale");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("character:heal is authoritative, per-player, clamped, and rate-limited", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "clay" });
+    rooms.push(guest);
+    await waitFor(() => (host.state.players.size ?? 0) === 2 && (guest.state.players.size ?? 0) === 2, 1500, "two players");
+    const hostId = host.sessionId;
+    const guestId = guest.sessionId;
+
+    // Damage the host via the health-report channel (server clamps to <= current).
+    host.send("character:health-report", { hp: 40 });
+    await waitFor(() => host.state.players.get(hostId)?.hp === 40, 1500, "host damaged to 40");
+    const guestHpBefore = guest.state.players.get(guestId)?.hp;
+
+    // A single heal request restores the host only, never the other player.
+    host.send("character:heal", { amount: 30 });
+    await waitFor(() => host.state.players.get(hostId)?.hp === 70, 1500, "host healed to 70");
+    assert.equal(host.state.players.get(hostId)?.hp, 70, "host healed by requested amount");
+    assert.equal(guest.state.players.get(guestId)?.hp, guestHpBefore, "guest HP is untouched");
+
+    // An immediate second request is rate-limited (no further healing).
+    host.send("character:heal", { amount: 30 });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(host.state.players.get(hostId)?.hp, 70, "rate-limited heal is ignored");
+
+    // After the rate-limit window, healing clamps at maxHp and never overshoots.
+    // The server rejects amounts above 200 as an anti-exploit guard, so use the
+    // largest accepted amount; it still clamps the 70 HP host up to the 100 cap.
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    host.send("character:heal", { amount: 200 });
+    await waitFor(() => host.state.players.get(hostId)?.hp === 100, 1500, "heal clamps to maxHp");
+    assert.equal(host.state.players.get(hostId)?.hp, 100, "heal clamps to maxHp");
   } finally {
     await Promise.all(rooms.map((room) => room.leave()));
     await server.gracefullyShutdown(false);

@@ -252,7 +252,9 @@ export class LowharborScene extends Phaser.Scene {
       this.launchData.multiplayer.isConnected
         ? (enemyId, ability) => this.launchData.multiplayer.sendEnemyAttack(enemyId, ability)
         : undefined,
-      (amount) => this.launchData.multiplayer.sendHeal(amount),
+      this.launchData.multiplayer.isConnected
+        ? (amount: number) => this.launchData.multiplayer.sendHeal(amount)
+        : undefined,
     );
     this.enemyUnsubscribers.push(
       this.launchData.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),

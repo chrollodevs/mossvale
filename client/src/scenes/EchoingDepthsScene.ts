@@ -241,7 +241,9 @@ export class EchoingDepthsScene extends Phaser.Scene {
       input.multiplayer.isConnected
         ? (enemyId, ability) => input.multiplayer.sendEnemyAttack(enemyId, ability)
         : undefined,
-      (amount) => input.multiplayer.sendHeal(amount),
+      input.multiplayer.isConnected
+        ? (amount: number) => input.multiplayer.sendHeal(amount)
+        : undefined,
     );
     this.enemyUnsubscribers.push(
       input.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
