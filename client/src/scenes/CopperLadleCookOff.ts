@@ -49,6 +49,19 @@ const DISH_COLORS: Record<string, number> = {
   copper_ladle_special: 0xd87948,
 };
 
+// Shared opponent reactions. Good events use green, bad events use red. The same
+// server-authoritative ev/evSeq drives both clients, so reactions stay in sync.
+const GOOD_REACTIONS = [
+  "COOL!", "NICE!", "GREAT JOB!", "AMAZING!", "PERFECT!",
+  "INCREDIBLE!", "MASTER CHEF!", "YOU'RE ON FIRE!",
+] as const;
+const BAD_REACTIONS = [
+  "YUCK!", "OUCH!", "NOT AGAIN!", "COME ON!", "THAT'S ROUGH!",
+  "YOU CAN DO BETTER!", "OH NO!", "WHAT WAS THAT?!",
+] as const;
+const REACTION_GREEN = 0x7bd66a;
+const REACTION_RED = 0xe2604f;
+
 function makeIngredientCrop(
   scene: Phaser.Scene,
   key: string,
@@ -144,6 +157,11 @@ export class CopperLadleCookOff {
   private opponentHeader: Phaser.GameObjects.Text | null = null;
   private opponentStats: Phaser.GameObjects.Text | null = null;
   private opponentArrows: Phaser.GameObjects.Text | null = null;
+  private opponentReaction: Phaser.GameObjects.Text | null = null;
+  private oppEvSeq = 0;
+  private lastGoodReaction = -1;
+  private lastBadReaction = -1;
+  private readonly playerNames = new Map<string, string>();
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -630,6 +648,8 @@ export class CopperLadleCookOff {
     this.oppSeq = [];
     this.oppOrderIndex = 0;
     this.results = null;
+    this.playerNames.clear();
+    this.resetReactionState();
     this.roundMs = ROUND_MS;
     this.orderMs = ORDER_MS;
     this.score = 0;
@@ -654,7 +674,7 @@ export class CopperLadleCookOff {
     }).setOrigin(0.5).setScrollFactor(0).setDepth(depth + 30).setVisible(false);
 
     const panelW = 224;
-    const bg = this.scene.add.rectangle(0, 0, panelW, 92, 0x1d2b25, 0.9)
+    const bg = this.scene.add.rectangle(0, 0, panelW, 112, 0x1d2b25, 0.9)
       .setOrigin(0).setStrokeStyle(2, 0xc18a50, 0.9);
     this.opponentHeader = this.scene.add.text(12, 10, "Opponent", {
       fontFamily: "Georgia, serif", fontSize: "13px", fontStyle: "bold", color: "#f1d8a6",
@@ -665,8 +685,12 @@ export class CopperLadleCookOff {
     this.opponentArrows = this.scene.add.text(12, 52, "", {
       fontFamily: "Arial, sans-serif", fontSize: "16px", fontStyle: "bold", color: "#ffe5a8",
     });
+    this.opponentReaction = this.scene.add.text(panelW / 2, 86, "", {
+      fontFamily: "Georgia, serif", fontSize: "15px", fontStyle: "bold", color: "#7bd66a",
+      stroke: "#26372b", strokeThickness: 3,
+    }).setOrigin(0.5);
     this.opponentPanel = this.scene.add.container(16, 16).setScrollFactor(0).setDepth(depth + 20);
-    this.opponentPanel.add([bg, this.opponentHeader, this.opponentStats, this.opponentArrows]);
+    this.opponentPanel.add([bg, this.opponentHeader, this.opponentStats, this.opponentArrows, this.opponentReaction]);
   }
 
   private comboLabel(combo: number): string {
@@ -704,7 +728,9 @@ export class CopperLadleCookOff {
     this.serverOffset = message.serverTime - Date.now();
     this.startAt = message.startAt;
     this.endsAt = message.endsAt;
+    this.playerNames.clear();
     const opponent = message.players.find((p) => p.sessionId !== this.bridge?.ownSessionId);
+    for (const p of message.players) this.playerNames.set(p.sessionId, p.name);
     if (opponent !== undefined) this.oppName = opponent.name;
     if (message.phase === "countdown") {
       this.running = false;
@@ -778,7 +804,7 @@ export class CopperLadleCookOff {
     this.updateOpponentPanel();
   }
 
-  applyOpponent(message: CopperOpponentProgress): void {
+  applyOpponent(message: CopperOpponentProgress, silent = false): void {
     if (!this.active || !this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.oppScore = message.score;
@@ -788,6 +814,14 @@ export class CopperLadleCookOff {
     this.oppServed = message.served;
     this.oppOrderIndex = message.orderIndex;
     if (message.sequence !== undefined) this.oppSeq = message.sequence as CookKey[];
+    // Drive reactions only from new authoritative events, never from score deltas.
+    if (!silent && message.evSeq > this.oppEvSeq) {
+      this.oppEvSeq = message.evSeq;
+      if (message.ev === "correct") this.showOpponentReaction(true);
+      else if (message.ev === "mistake" || message.ev === "recover") this.showOpponentReaction(false);
+    } else if (message.evSeq > this.oppEvSeq) {
+      this.oppEvSeq = message.evSeq;
+    }
     this.updateOpponentPanel();
   }
 
@@ -809,6 +843,7 @@ export class CopperLadleCookOff {
     this.customerBubble?.setVisible(false);
     this.showNotice(draw ? "The cook-off ended in a draw." : won ? "You won the Copper Ladle cook-off!" : "Your opponent won the cook-off.");
     this.updateOpponentPanel();
+    this.showVictoryAnnouncement();
   }
 
   applyAborted(message: CopperMatchAborted): void {
@@ -822,6 +857,7 @@ export class CopperLadleCookOff {
     this.countdownText?.setVisible(false);
     this.sequence?.removeAll(true);
     this.oppSeq = [];
+    this.resetReactionState();
     this.updateReadyUI();
     this.showNotice("The cook-off was cancelled. Press Space to ready up again.");
   }
@@ -831,7 +867,7 @@ export class CopperLadleCookOff {
     if (result.match !== undefined) this.applyMatchState(result.match);
     if (result.order !== undefined) this.applyOrder(result.order);
     if (result.progress !== undefined) this.applyProgress(result.progress);
-    if (result.opponent !== undefined) this.applyOpponent(result.opponent);
+    if (result.opponent !== undefined) this.applyOpponent(result.opponent, true);
   }
 
   applyReadyState(state: CopperReadyState): void {
@@ -844,6 +880,120 @@ export class CopperLadleCookOff {
   handleDisconnect(): void {
     if (!this.competitive) return;
     this.applyAborted({ matchId: this.matchId, reason: "disconnect" });
+  }
+
+  private pickReaction(good: boolean): string {
+    const list: readonly string[] = good ? GOOD_REACTIONS : BAD_REACTIONS;
+    const last = good ? this.lastGoodReaction : this.lastBadReaction;
+    let index = Math.floor(Math.random() * list.length);
+    if (list.length > 1 && index === last) {
+      index = (index + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
+    }
+    if (good) this.lastGoodReaction = index;
+    else this.lastBadReaction = index;
+    return list[index]!;
+  }
+
+  private showOpponentReaction(good: boolean): void {
+    const text = this.opponentReaction;
+    if (text === null) return;
+    this.scene.tweens.killTweensOf(text);
+    const baseX = 112;
+    text.setText(this.pickReaction(good));
+    text.setColor(good ? "#7bd66a" : "#e2604f");
+    text.setAlpha(1).setScale(1).setPosition(baseX, 86);
+    if (good) {
+      text.setScale(0.6);
+      this.scene.tweens.add({ targets: text, scale: 1.12, duration: 150, yoyo: true, ease: "Quad.Out" });
+    } else {
+      this.scene.tweens.add({ targets: text, x: baseX - 6, duration: 55, yoyo: true, repeat: 2 });
+    }
+    this.scene.tweens.add({ targets: text, alpha: 0, delay: 950, duration: 480 });
+  }
+
+  private spawnGoldenSparks(container: Phaser.GameObjects.Container, frameW: number, celebratory: boolean): void {
+    const scene = this.scene;
+    const count = celebratory ? 26 : 10;
+    for (let i = 0; i < count; i += 1) {
+      const size = 3 + Math.random() * 3;
+      const spark = scene.add.rectangle(0, 0, size, size, Math.random() < 0.5 ? 0xf3d98a : 0xc9a24a).setAlpha(0.92);
+      container.add(spark);
+      const fromX = (Math.random() - 0.5) * frameW * 0.7;
+      spark.setPosition(fromX, 58);
+      scene.tweens.add({
+        targets: spark,
+        x: fromX + (Math.random() - 0.5) * 90,
+        y: 40 - 80 - Math.random() * 90,
+        alpha: 0,
+        angle: Math.random() * 360,
+        duration: 900 + Math.random() * 700,
+        delay: Math.random() * 500,
+        ease: "Cubic.Out",
+        onComplete: () => spark.destroy(),
+      });
+    }
+  }
+
+  private showVictoryAnnouncement(): void {
+    const results = this.results;
+    if (results === null) return;
+    const scene = this.scene;
+    const bounds = scene.scale.gameSize;
+    const ownId = this.bridge?.ownSessionId;
+    const draw = results.winnerId === null;
+    const won = results.winnerId === ownId;
+    const winnerName = draw
+      ? ""
+      : this.playerNames.get(results.winnerId ?? "") ?? (won ? "You" : this.oppName);
+    const container = scene.add.container(bounds.width / 2, bounds.height / 2 - 30)
+      .setScrollFactor(0).setDepth(12_050).setAlpha(0).setScale(0.8);
+    const frameW = Math.min(560, bounds.width - 48);
+    const backdrop = scene.add.rectangle(0, 0, frameW, 168, 0x1d2b25, 0.94).setStrokeStyle(3, 0xc9a24a);
+    const inner = scene.add.rectangle(0, 0, frameW - 12, 156, 0x000000, 0).setStrokeStyle(1, 0x8a6a34);
+    let title: string;
+    let titleColor: string;
+    let subtitle: string;
+    if (draw) {
+      title = "DRAW";
+      titleColor = "#e8d7a6";
+      subtitle = "Evenly matched, partners.";
+    } else if (won) {
+      title = "VICTORY";
+      titleColor = "#f3d98a";
+      subtitle = `${winnerName} takes the ladle!`;
+    } else {
+      title = "DEFEAT";
+      titleColor = "#e0b48a";
+      subtitle = `${winnerName} wins this round.`;
+    }
+    const titleText = scene.add.text(0, -42, title, {
+      fontFamily: "Georgia, serif", fontSize: "54px", fontStyle: "bold", color: titleColor,
+      stroke: "#3a2a18", strokeThickness: 6,
+    }).setOrigin(0.5);
+    const nameText = scene.add.text(0, 8, draw ? "" : winnerName, {
+      fontFamily: "Georgia, serif", fontSize: "26px", fontStyle: "bold",
+      color: won ? "#8fe07a" : "#f0d9a8", stroke: "#26372b", strokeThickness: 4,
+    }).setOrigin(0.5);
+    const subText = scene.add.text(0, 50, subtitle, {
+      fontFamily: "Georgia, serif", fontSize: "15px", color: "#e4d7bb", align: "center",
+    }).setOrigin(0.5);
+    container.add([backdrop, inner, titleText, nameText, subText]);
+    scene.tweens.add({ targets: container, alpha: 1, scale: 1, duration: 320, ease: "Back.Out" });
+    if (!draw && !won) {
+      scene.tweens.add({ targets: titleText, angle: -2, duration: 200, yoyo: true, repeat: 1, delay: 340 });
+    }
+    this.spawnGoldenSparks(container, frameW, won || draw);
+    scene.tweens.add({
+      targets: container, alpha: 0, scale: 1.04, delay: 2600, duration: 420,
+      onComplete: () => container.destroy(),
+    });
+  }
+
+  private resetReactionState(): void {
+    this.oppEvSeq = 0;
+    this.lastGoodReaction = -1;
+    this.lastBadReaction = -1;
+    this.opponentReaction?.setText("");
   }
 
   private resetForRematch(): void {
@@ -864,6 +1014,7 @@ export class CopperLadleCookOff {
     this.countdownText?.setVisible(false);
     this.progress = undefined as unknown as CookProgress;
     this.sequence?.removeAll(true);
+    this.resetReactionState();
     this.updateReadyUI();
   }
 
