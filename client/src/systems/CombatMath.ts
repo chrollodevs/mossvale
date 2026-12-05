@@ -168,6 +168,10 @@ export class PlayerCombatState {
     this.invulnerableUntil = Math.max(this.invulnerableUntil, untilMs);
   }
 
+  clearInvulnerability(): void {
+    this.invulnerableUntil = -Infinity;
+  }
+
   heal(amount: number): number {
     if (amount <= 0 || this.hp >= this.maxHp) {
       return 0;

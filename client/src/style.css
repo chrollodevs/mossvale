@@ -1744,9 +1744,9 @@ body {
 .dialogue-panel button {
   min-height: 25px;
   padding: 3px 7px;
-  border: 1px solid #927c54;
-  color: #eadbb8;
-  background: #344b37;
+  border: 1px solid #bd814b;
+  color: #ffedcf;
+  background: #603a25;
   font: 700 10px/1.1 sans-serif;
   letter-spacing: 0.4px;
   cursor: pointer;
@@ -1761,9 +1761,12 @@ body {
   font-size: 16px;
 }
 
-.game-menu-panel button:hover:not(:disabled),
-.dialogue-panel button:hover {
+.game-menu-panel button:hover:not(:disabled) {
   background: #536b46;
+}
+
+.dialogue-panel button:hover {
+  background: #80502e;
 }
 
 .game-menu-panel button:disabled {
@@ -1938,7 +1941,9 @@ body {
   left: 50%;
   width: min(460px, calc(100% - 40px));
   padding: 0;
-  background: rgb(26 45 36 / 95%);
+  border: 2px solid #9b6038;
+  background: rgb(57 35 22 / 96%);
+  box-shadow: inset 0 0 0 2px #603921, 3px 3px 0 rgb(22 13 9 / 90%);
   transform: translateX(-50%);
   animation: dialogue-arrive 160ms steps(4, end) both;
 }
@@ -1949,13 +1954,13 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 3px 8px 3px 11px;
-  border-bottom: 1px solid #927c54;
-  background: #354b38;
+  border-bottom: 2px solid #6d4027;
+  background: #4b2d1d;
 }
 
 .dialogue-heading h2 {
   margin: 0;
-  color: #f0d8a4;
+  color: #f8dfb5;
   font: 700 11px/1.2 Georgia, serif;
   letter-spacing: 0.3px;
 }
@@ -1973,7 +1978,7 @@ body {
   min-height: 36px;
   margin: 0;
   padding: 9px 12px 7px;
-  color: #eadbb8;
+  color: #f1d5ad;
   font: 12px/1.4 Georgia, serif;
 }
 
@@ -1984,7 +1989,8 @@ body {
   justify-content: space-between;
   gap: 10px;
   padding: 3px 8px 6px 12px;
-  color: #c5a76c;
+  border-top: 1px solid #6d4027;
+  color: #e0a966;
   font: 9px/1 sans-serif;
 }
 
@@ -2600,9 +2606,12 @@ body {
   }
 
   .inventory-heading-actions button:hover:not(:disabled),
-  .dialogue-heading button:hover,
   .character-creator-footer button:hover:not(:disabled) {
     background: #536b46;
+  }
+
+  .dialogue-heading button:hover {
+    background: #80502e;
   }
 
   .inventory-window .inventory-heading-actions button:hover:not(:disabled) {

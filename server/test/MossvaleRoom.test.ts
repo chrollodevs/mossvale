@@ -394,8 +394,8 @@ function nextSnapshot(
   });
 }
 
-test("Gale Keeper finale composition is one boss plus seven distinct supports", () => {
-  assert.equal(GALE_ENCOUNTER_SPAWNS.length, 8, "eight hostiles total");
+test("Gale Keeper finale composition is one boss plus three distinct supports", () => {
+  assert.equal(GALE_ENCOUNTER_SPAWNS.length, 4, "four hostiles total");
   const bosses = GALE_ENCOUNTER_SPAWNS.filter((spawn) => isBossKind(spawn.kind));
   assert.equal(bosses.length, 1, "exactly one shared boss");
   assert.equal(bosses[0]!.id, "gale-keeper-replay");
@@ -404,10 +404,10 @@ test("Gale Keeper finale composition is one boss plus seven distinct supports", 
     if (isBossKind(spawn.kind)) continue;
     counts.set(spawn.kind, (counts.get(spawn.kind) ?? 0) + 1);
   }
-  assert.equal(counts.get("echo_skirmisher"), 3);
-  assert.equal(counts.get("cave_bat"), 2);
-  assert.equal(counts.get("echo_archivist"), 1);
+  assert.equal(counts.get("echo_skirmisher"), 1);
+  assert.equal(counts.get("cave_bat"), 1);
   assert.equal(counts.get("echo_guardian"), 1);
+  assert.equal(counts.get("echo_archivist"), undefined);
 });
 
 test("gale:start is rejected away from the Stormspire portal", async () => {

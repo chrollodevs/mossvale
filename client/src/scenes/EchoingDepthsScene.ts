@@ -238,7 +238,9 @@ export class EchoingDepthsScene extends Phaser.Scene {
       (enemy) => enemy.isRematch ? 0 : input.wallet.claimReward(`enemy:${enemy.spawn.id}`, enemy.archetype.rewardCoins)
         ? enemy.archetype.rewardCoins : 0,
       (ability) => input.multiplayer.requestPvpAttack(ability),
-      (enemyId, ability) => input.multiplayer.sendEnemyAttack(enemyId, ability),
+      input.multiplayer.isConnected
+        ? (enemyId, ability) => input.multiplayer.sendEnemyAttack(enemyId, ability)
+        : undefined,
       (amount) => input.multiplayer.sendHeal(amount),
     );
     this.enemyUnsubscribers.push(

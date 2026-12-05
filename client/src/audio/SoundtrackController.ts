@@ -252,6 +252,11 @@ export class SoundtrackController {
         this.preCombatTrackIndex = this.currentIndex;
       }
       this.encounterZone = zone;
+      // Warm the follow-on track so the buildup -> battle transition has no
+      // load gap (each gale zone owns a single distinct track).
+      if (zone === "gale-buildup") {
+        this.preloadZone("gale-battle");
+      }
       const combatIndex = this.findAvailableTrackForZone(zone, this.currentIndex);
       if (combatIndex !== null && combatIndex !== this.currentIndex) {
         this.selectTrack(combatIndex, true);
@@ -553,6 +558,14 @@ export class SoundtrackController {
       audio.preload = "auto";
       audio.load();
     }
+  }
+
+  private preloadZone(zone: MusicZone): void {
+    this.tracks.forEach((track, index) => {
+      if (track.zones !== undefined && track.zones.includes(zone)) {
+        this.prepareTrack(index);
+      }
+    });
   }
 
   private fadeInTrack(index: number): void {

@@ -1704,6 +1704,14 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     if (gale === null || gale.phase !== "battle") return;
     gale.phase = "victory";
     gale.phaseEndsAt = now + GALE_ENCOUNTER_VICTORY_RESET_MS;
+    // The boss is already dead; clear the surviving supports at once so they
+    // cannot keep attacking players during the victory window and cause a
+    // death/respawn loop. The boss corpse lingers until the reset tick.
+    for (const spawn of GALE_ENCOUNTER_SPAWNS) {
+      if (spawn.id === GALE_BOSS_ID) continue;
+      this.enemies.delete(spawn.id);
+    }
+    this.sendEnemySnapshot("lowharbor");
     const message = this.galeStateMessage(gale, now);
     for (const sessionId of gale.participants.keys()) {
       const c = this.clients.get(sessionId);

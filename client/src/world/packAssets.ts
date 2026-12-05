@@ -403,6 +403,46 @@ const PACK_ASSETS = {
     frameWidth: 32,
     frameHeight: 32,
   },
+  "mono-bat-attack-1": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Attack1.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-attack-2": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Attack2.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-die": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Die.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-hurt": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Hurt.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-idle-fly": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-IdleFly.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-run": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Run.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-sleep": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-Sleep.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
+  "mono-bat-wake": {
+    url: new URL(`${import.meta.env.BASE_URL}assets/enemies/mono-pixel-art/bat/Bat-WakeUp.png`, import.meta.url).href,
+    frameWidth: 64,
+    frameHeight: 64,
+  },
 } as const;
 
 const PACK_IMAGES = {
@@ -578,6 +618,14 @@ export function createPackAnimations(scene: Phaser.Scene): void {
     { key: "orc-shaman-idle", texture: "orc-shaman-idle", end: 3, frameRate: 4, repeat: -1 },
     { key: "orc-shaman-run", texture: "orc-shaman-run", end: 5, frameRate: 9, repeat: -1 },
     { key: "orc-shaman-death", texture: "orc-shaman-death", end: 6, frameRate: 10, repeat: 0 },
+    { key: "mono-bat-attack-1", texture: "mono-bat-attack-1", end: 7, frameRate: 14, repeat: 0 },
+    { key: "mono-bat-attack-2", texture: "mono-bat-attack-2", end: 10, frameRate: 14, repeat: 0 },
+    { key: "mono-bat-die", texture: "mono-bat-die", end: 11, frameRate: 12, repeat: 0 },
+    { key: "mono-bat-hurt", texture: "mono-bat-hurt", end: 4, frameRate: 16, repeat: 0 },
+    { key: "mono-bat-idle-fly", texture: "mono-bat-idle-fly", end: 8, frameRate: 10, repeat: -1 },
+    { key: "mono-bat-run", texture: "mono-bat-run", end: 7, frameRate: 14, repeat: -1 },
+    { key: "mono-bat-sleep", texture: "mono-bat-sleep", end: 2, frameRate: 7, repeat: -1 },
+    { key: "mono-bat-wake", texture: "mono-bat-wake", end: 15, frameRate: 16, repeat: 0 },
     { key: "pack-bonfire-burn", texture: "pack-bonfire", end: 3, frameRate: 6, repeat: -1 },
     { key: "pack-bonfire-ember-burn", texture: "pack-bonfire-ember", end: 5, frameRate: 5, repeat: -1 },
     { key: "pack-fire-burn", texture: "pack-fire", end: 3, frameRate: 8, repeat: -1 },

@@ -228,7 +228,9 @@ export class WhisperingHollowScene extends Phaser.Scene {
         ? enemy.archetype.rewardCoins
         : 0,
       (ability) => data.multiplayer.requestPvpAttack(ability),
-      (enemyId, ability) => data.multiplayer.sendEnemyAttack(enemyId, ability),
+      data.multiplayer.isConnected
+        ? (enemyId, ability) => data.multiplayer.sendEnemyAttack(enemyId, ability)
+        : undefined,
       (amount) => data.multiplayer.sendHeal(amount),
     );
     this.enemyUnsubscribers.push(

@@ -503,7 +503,9 @@ export class FoundationScene extends Phaser.Scene {
       },
       (enemy) => this.claimEnemyReward(enemy),
       (ability) => this.multiplayer.requestPvpAttack(ability),
-      (enemyId, ability) => this.multiplayer.sendEnemyAttack(enemyId, ability),
+      this.multiplayer.isConnected
+        ? (enemyId, ability) => this.multiplayer.sendEnemyAttack(enemyId, ability)
+        : undefined,
       (amount) => this.multiplayer.sendHeal(amount),
     );
     this.enemyUnsubscribers.push(
@@ -1672,15 +1674,24 @@ export class FoundationScene extends Phaser.Scene {
       return;
     }
 
-    this.currentRegion = "whispering_hollow";
     this.soundtrack.setZone("whispering-hollow");
-    if (persist) this.persistProgress();
     const spawn = typeof travel.x === "number" && typeof travel.y === "number"
       ? { x: travel.x, y: travel.y }
       : undefined;
 
     this.cameras.main.fadeOut(220, 23, 39, 32, (_cam: unknown, progress: number) => {
-      if (progress >= 1) {
+      if (progress < 1) return;
+      // A menu opened during the fade cancels the move instead of
+      // teleporting the player behind an open menu.
+      if (this.hud.isInputCaptured) {
+        this.transitioningRegion = false;
+        this.cameras.main.fadeIn(180, 23, 39, 32);
+        this.movement.setEnabled(true);
+        this.interactions.setEnabled(true);
+        return;
+      }
+      this.currentRegion = "whispering_hollow";
+      try {
         this.scene.launch(WhisperingHollowScene.KEY, {
           hud: this.hud,
           gameAudio: this.gameAudio,
@@ -1715,8 +1726,34 @@ export class FoundationScene extends Phaser.Scene {
           },
           startInEchoingDepths,
         });
-        this.scene.sleep();
+      } catch (error) {
+        // Never strand the player on the dark clear color if the
+        // destination scene fails to start: restore Mossvale and input.
+        this.transitioningRegion = false;
+        this.currentRegion = "mossvale";
+        this.cameras.main.fadeIn(180, 23, 39, 32);
+        this.movement.setEnabled(true);
+        this.interactions.setEnabled(true);
+        this.hud.showNotice("The way into Whispering Hollow is blocked. Try again.");
+        return;
       }
+      // Confirm the destination scene actually started before sleeping the
+      // source and persisting the new region. If Whispering Hollow failed to
+      // start (e.g. create threw), recover to Mossvale instead of stranding
+      // the player on the dark clear color and corrupting the save.
+      this.time.delayedCall(0, () => {
+        if (this.scene.isActive(WhisperingHollowScene.KEY)) {
+          if (persist) this.persistProgress();
+          this.scene.sleep();
+          return;
+        }
+        this.transitioningRegion = false;
+        this.currentRegion = "mossvale";
+        this.cameras.main.fadeIn(180, 23, 39, 32);
+        this.movement.setEnabled(true);
+        this.interactions.setEnabled(true);
+        this.hud.showNotice("The way into Whispering Hollow is blocked. Try again.");
+      });
     });
   }
 

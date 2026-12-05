@@ -102,6 +102,7 @@ export class LowharborScene extends Phaser.Scene {
   private archiveRecord!: Phaser.GameObjects.Image;
   private stormspireGate!: Phaser.GameObjects.Image;
   private dawnChime!: Phaser.GameObjects.Image;
+  private galePortalStone!: Phaser.GameObjects.Container;
   private mallowCrabPot!: Phaser.GameObjects.Image;
   private mallowCompass!: Phaser.GameObjects.Image;
   private openWater!: Phaser.GameObjects.TileSprite;
@@ -237,7 +238,9 @@ export class LowharborScene extends Phaser.Scene {
       (enemy) => this.onEnemyDefeated(enemy),
       (enemy) => this.claimReward(enemy),
       (ability) => this.launchData.multiplayer.requestPvpAttack(ability),
-      (enemyId, ability) => this.launchData.multiplayer.sendEnemyAttack(enemyId, ability),
+      this.launchData.multiplayer.isConnected
+        ? (enemyId, ability) => this.launchData.multiplayer.sendEnemyAttack(enemyId, ability)
+        : undefined,
       (amount) => this.launchData.multiplayer.sendHeal(amount),
     );
     this.enemyUnsubscribers.push(
@@ -331,7 +334,9 @@ export class LowharborScene extends Phaser.Scene {
     this.launchData.gameAudio.updateFootsteps(_delta, this.movement.isMoving, this.movement.isSprinting, surface);
     this.footstepEffects.update(_delta, this.player.x, this.player.y, this.movement.isMoving, this.movement.isSprinting, surface);
     this.combat.update(time);
-    this.ensureEncounterEnemies();
+    // Never spawn ordinary story enemies during the finale; the Gale Keeper
+    // encounter owns the arena until it fully resets.
+    if (!this.galeActive) this.ensureEncounterEnemies();
     // The finale owns the soundtrack and weather; ordinary combat music must not
     // override feelmywrath or the restored peaceful theme during the encounter.
     if (!this.galeActive) {
@@ -641,10 +646,24 @@ export class LowharborScene extends Phaser.Scene {
     // Solo finale victory: the replay boss death ends the encounter locally.
     if (enemy.spawn.id === "gale-keeper-replay" && this.galeActive && !this.launchData.multiplayer.isConnected) {
       this.showGaleVictory({ encounterId: 0, rewardCoins: 0 });
+      // Clear the hostile supports at once so the player cannot be killed while
+      // the victory banner plays; the boss corpse finishes its own death anim.
+      this.despawnSoloGaleSupports();
       this.time.delayedCall(6_000, () => {
         this.despawnSoloGaleEncounter();
         this.endGaleEncounter({ encounterId: 0, reason: "reset" });
       });
+    }
+  }
+
+  private despawnSoloGaleSupports(): void {
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (enemy.spawn.id === "gale-keeper-replay") continue;
+      if (GALE_ENCOUNTER_SPAWNS.some((spawn) => spawn.id === enemy.spawn.id)) {
+        enemy.dispose();
+        this.enemies.splice(i, 1);
+      }
     }
   }
 
@@ -1065,6 +1084,25 @@ export class LowharborScene extends Phaser.Scene {
     this.dawnChime = this.add.image(1146, 900, "lowharbor-dawn-chime")
       .setOrigin(0.5, 0.9).setScale(1.6).setDepth(901);
 
+    // Replayable finale portal: a storm-worn standing stone with a pulsing
+    // rune, clearly visible on the beach once the story is complete.
+    const portalX = 1175;
+    const portalY = 985;
+    const portalBase = this.textures.exists("lowharbor-coast-props")
+      ? this.add.image(0, 0, "lowharbor-coast-props", "wet-rock").setOrigin(0.5, 0.9).setScale(2.2)
+      : this.add.rectangle(0, 0, 40, 30, 0x5b6b63).setOrigin(0.5, 0.9);
+    const portalRune = this.textures.exists("equipment-rune-lightning")
+      ? this.add.image(0, -34, "equipment-rune-lightning").setScale(1.4).setTint(0x9fe0d0)
+      : this.add.circle(0, -34, 10, 0x9fe0d0, 0.9);
+    const portalLabel = this.add.text(0, -62, "Storm-worn stone", {
+      fontFamily: "Georgia, serif", fontSize: "11px", color: "#cfe6ff",
+      stroke: "#10241c", strokeThickness: 3,
+    }).setOrigin(0.5);
+    this.galePortalStone = this.add.container(portalX, portalY, [portalBase, portalRune, portalLabel])
+      .setDepth(portalY + 2);
+    this.tweens.add({ targets: portalRune, alpha: 0.35, yoyo: true, repeat: -1, duration: 900, ease: "Sine.easeInOut" });
+    this.tweens.add({ targets: portalLabel, y: -66, yoyo: true, repeat: -1, duration: 1100, ease: "Sine.easeInOut" });
+
     this.mallowCrabPot = this.add.image(1225, 645, "lowharbor-crab-pot")
       .setOrigin(0.5, 0.86).setScale(1.25).setDepth(646);
     this.mallowCompass = this.add.image(1225, 632, "lowharbor-compass")
@@ -1084,6 +1122,9 @@ export class LowharborScene extends Phaser.Scene {
     this.stormspireGate.setVisible(story.hasEvent("reconciled-twin-keepers"));
     this.stormspireGate.setTint(story.hasEvent("opened-stormspire") ? 0x9ed4ca : 0xffffff);
     this.dawnChime.setVisible(story.hasEvent("defeated-gale-keeper") || story.hasEvent("rang-dawn-chime"));
+    this.galePortalStone.setVisible(
+      story.hasEvent("rang-dawn-chime") && !this.galeActive,
+    );
     this.mallowCrabPot.setVisible(story.hasEvent("met-mallow-compass") && !story.hasEvent("returned-mallow-compass"));
     this.mallowCompass.setVisible(story.hasEvent("met-mallow-compass") && !story.hasEvent("found-mallow-compass"));
   }
@@ -1382,6 +1423,9 @@ export class LowharborScene extends Phaser.Scene {
     this.galeReady = false;
     this.cinematicVoiceDone = false;
     this.cinematicShownChars = 0;
+    // The player is input-locked for the whole cinematic; keep them safe from
+    // any stray enemy so the lock can never turn into a death.
+    this.launchData.combatState.grantInvulnerability(this.time.now + 600_000);
     this.launchData.soundtrack.setCombatEncounter(true, "gale-buildup");
     const full = "You awaken me? After eons of slumber, your insignificant presence dares to disturb my peace. Do you comprehend the magnitude of your insolence? I have seen civilizations rise and fall, stars ignite and fade. Your fleeting existence is but a whisper in the winds of time. Tremble, mortal, for the ancient darkness stirs once more.";
     this.showGaleCinematicOverlay(full);
@@ -1395,7 +1439,7 @@ export class LowharborScene extends Phaser.Scene {
       },
     );
     // Failsafe: never trap the player if the recording cannot load or play.
-    this.time.delayedCall(60_000, () => {
+    this.time.delayedCall(20_000, () => {
       if (this.galeActive && this.galePhase === "cinematic" && !this.galeReady) this.finishGaleCinematic("audio_failed");
     });
   }
@@ -1464,16 +1508,20 @@ export class LowharborScene extends Phaser.Scene {
       this.finishGaleCinematic("skipped");
       return true;
     }
-    if (this.cinematicVoiceDone) {
-      this.beginSoloGaleBattle();
-      return true;
+    // Solo: a single Continue press always advances. If the voice is still
+    // playing, finish the text first so nothing is lost.
+    if (!this.cinematicVoiceDone) {
+      this.cinematicVoiceDone = true;
+      if (this.cinematic !== null) this.revealGaleText(this.cinematic.full.length);
     }
+    this.beginSoloGaleBattle();
     return true;
   }
 
   private beginSoloGaleBattle(): void {
     this.galeActive = true;
     this.galePhase = "battle";
+    this.launchData.combatState.clearInvulnerability();
     this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
     this.startGaleStorm();
     this.spawnSoloGaleEncounter();
@@ -1502,6 +1550,7 @@ export class LowharborScene extends Phaser.Scene {
     this.galeEncounterId = message.encounterId;
     this.galeActive = true;
     this.galePhase = "battle";
+    this.launchData.combatState.clearInvulnerability();
     this.destroyGaleCinematic();
     this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
     this.startGaleStorm();
@@ -1511,6 +1560,10 @@ export class LowharborScene extends Phaser.Scene {
   private showGaleVictory(_message: GaleVictoryMessage): void {
     this.galePhase = "victory";
     this.stopGaleStorm();
+    // The encounter is won: never let a stray support hit during the victory
+    // window kill the player and trigger a respawn loop.
+    this.launchData.combatState.grantInvulnerability(this.time.now + 8_000);
+    this.launchData.combatState.heal(this.launchData.combatState.maxHp);
     this.launchData.soundtrack.setCombatEncounter(false);
     this.launchData.gameAudio.playAreaVictory();
     const camera = this.cameras.main;
@@ -1537,8 +1590,8 @@ export class LowharborScene extends Phaser.Scene {
     if (this.storm !== null) return;
     this.storm = new WeatherOverlay(this);
     this.stormElapsed = 0;
-    this.nextThunderAt = 12_000 + Math.random() * 6_000;
-    this.launchData.gameAudio.setRainIntensity(0.35);
+    this.nextThunderAt = 8_000 + Math.random() * 4_000;
+    this.launchData.gameAudio.setRainIntensity(0.6);
   }
 
   private stopGaleStorm(): void {
@@ -1555,15 +1608,16 @@ export class LowharborScene extends Phaser.Scene {
       phase: "Evening",
       formattedTime: "",
       weather: "rain",
-      rainIntensity: 0.5,
-      tintColor: 0x3a0d12,
-      tintAlpha: 0.18,
+      rainIntensity: 0.85,
+      tintColor: 0x4a0a10,
+      tintAlpha: 0.34,
     };
     this.storm.update(deltaMs, snapshot);
     if (this.stormElapsed >= this.nextThunderAt) {
       this.stormElapsed = 0;
-      this.nextThunderAt = 13_000 + Math.random() * 5_000;
-      this.cameras.main.flash(120, 180, 120, 120);
+      this.nextThunderAt = 9_000 + Math.random() * 4_000;
+      this.cameras.main.flash(140, 150, 70, 70);
+      this.cameras.main.shake(180, 0.006);
       this.launchData.gameAudio.playGaleThunder();
     }
   }
