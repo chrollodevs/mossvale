@@ -72,6 +72,7 @@ import { HouseInteriorScene } from "./HouseInteriorScene";
 import { WhisperingHollowScene } from "./WhisperingHollowScene";
 import { CopperLadleCookOff, copperLadleStations } from "./CopperLadleCookOff";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
+import { getRegionObstacles, isSegmentBlocked, PLAYER_BODY } from "../../../shared/src/worldCollision.js";
 import { MultiplayerPanel } from "../ui/MultiplayerPanel";
 
 const MOSSVALE_TRACKS = createMossvaleTracks(import.meta.env.BASE_URL);
@@ -591,8 +592,8 @@ export class FoundationScene extends Phaser.Scene {
             this.openDialogue(
               "Unclaimed Survey Folio — Room 2",
               [
-                "A salt-creased field book stamped 'Ivo Merrick, Boundary Surveyor'. Its final entry reads: 'Tavi marked my crossing at dusk, yet the bridge mile came up short by forty paces.'",
-                "Tucked inside the back cover is a torn ledger sheet in Tavi's neat hand—dated the night the western road looped back on itself.",
+                "A salt-creased field book stamped 'Ivo Merrick, Boundary Surveyor'. Its last entry reads: 'Tavi marked my crossing at dusk, yet the bridge mile came up short by forty paces.'",
+                "Tucked inside the back cover is a torn ledger sheet in Tavi's neat hand — dated the night the western road looped back on itself.",
                 "'Heading south toward the crystal ridge,' Ivo wrote at the bottom. 'Someone has been chipping the counterweight.'",
               ],
               () => {
@@ -628,11 +629,11 @@ export class FoundationScene extends Phaser.Scene {
               : canWedge
                 ? [
                     "Fresh pickaxe scars cut across an old surveyor's glyph. Raw River Quartz protrudes from the fracture, humming sharply in time with the creek.",
-                    "You brace the gap with a Creekstone from your pack. The blue hum drops an octave—the western counterweight is steadier, though the eastern Cairn still answers.",
+                    "You brace the gap with a Creekstone from your pack. The blue hum drops an octave — the western counterweight is steadier, though the eastern Cairn still answers.",
                   ]
                 : [
                     "Fresh pickaxe scars cut across an old surveyor's glyph. Raw River Quartz protrudes from the fracture, humming faintly in time with the creek.",
-                    "Every shard chipped out of this counterweight makes the valley's folded mile slip—and sends tremors straight east into Whispering Hollow. (Carry 1 Creekstone to brace the crack.)",
+                    "Every shard chipped out of this counterweight makes the valley's folded mile slip — and sends tremors straight east into Whispering Hollow. (Carry 1 Creekstone to brace the crack.)",
                   ];
 
             this.openDialogue(
@@ -1524,7 +1525,7 @@ export class FoundationScene extends Phaser.Scene {
         ]
       : [
           "An ancient waystone rises from the sunken paving. Its deep notches match the paired stones west of the creek.",
-          "The Ruin Warden nearby carries a matching carved seal—defeat it to unlock what this stone remembers.",
+          "The Ruin Warden nearby carries a matching carved seal — defeat it to unlock what this stone remembers.",
         ];
 
     this.openDialogue("Ancient Waystone", lines, () => {
@@ -1577,7 +1578,7 @@ export class FoundationScene extends Phaser.Scene {
     this.openDialogue(
       "Old Grove Anchor Stone",
       [
-        "The paired cuts meet at a weathered boundary pillar—and driven beside its base is a brass-topped survey stake wrapped in red chalk.",
+        "The paired cuts meet at a weathered boundary pillar — and driven beside its base is a brass-topped survey stake wrapped in red chalk.",
         "Ivo's field note is scratched onto the wood: '-40 paces on chain #3. Plumb-line pulls south toward the crystal ridge, not north.'",
       ],
       () => {
@@ -1846,10 +1847,16 @@ export class FoundationScene extends Phaser.Scene {
   private async enterCopperLadle(stationIndex: number): Promise<void> {
     if (this.transitioningRegion || this.copperLadle.isActive || this.pendingCopperStation !== null) return;
     this.pendingCopperStation = stationIndex;
-    const claimed = await this.multiplayer.claimCopperStation(stationIndex);
+    const result = await this.multiplayer.claimCopperStation(stationIndex);
     this.pendingCopperStation = null;
-    if (!claimed) {
-      this.hud.showNotice(`Station ${stationIndex + 1} is busy. Try another cook station.`);
+    if (!result.accepted) {
+      if (result.reason === "occupied") {
+        this.hud.showNotice(`Station ${stationIndex + 1} is busy. Try another cook station.`);
+      } else if (result.reason === "too_far") {
+        this.hud.showNotice(`Move closer to station ${stationIndex + 1} to use it.`);
+      } else {
+        this.hud.showNotice(`Station ${stationIndex + 1} could not be claimed. Try again.`);
+      }
       return;
     }
     if (this.transitioningRegion || this.copperLadle.isActive) {
@@ -1940,9 +1947,21 @@ export class FoundationScene extends Phaser.Scene {
 
   private updateRemotePlayerPresentation(time: number, delta: number): void {
     const blend = 1 - Math.exp(-delta / 70);
+    const obstacles = getRegionObstacles(this.currentRegion === "lowharbor" ? "lowharbor" : "mossvale");
     for (const remote of this.remotePlayers.values()) {
-      remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, blend);
-      remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, blend);
+      // Snap (instead of lerping) when the straight path to the latest snapshot
+      // crosses geometry, so remote players never visibly clip through walls.
+      if (isSegmentBlocked(
+        remote.sprite.x, remote.sprite.y,
+        remote.snapshot.x, remote.snapshot.y,
+        obstacles, PLAYER_BODY.halfWidth, PLAYER_BODY.halfHeight, PLAYER_BODY.centerOffsetY,
+      )) {
+        remote.sprite.x = remote.snapshot.x;
+        remote.sprite.y = remote.snapshot.y;
+      } else {
+        remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, blend);
+        remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, blend);
+      }
       remote.sprite.showPose(remote.snapshot.facing, remote.snapshot.moving, false, time);
       remote.label.setPosition(remote.sprite.x, remote.sprite.y - 56).setDepth(remote.sprite.y + 60);
       if (!remote.snapshot.moving) {

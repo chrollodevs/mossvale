@@ -29,7 +29,7 @@ export class PlayerMovement {
 
   getNetworkInput(): PlayerInputMessage {
     if (!this.enabled) {
-      return { x: 0, y: 0, sprint: false, facing: this.facing };
+      return { x: 0, y: 0, sprint: false, facing: this.facing, px: this.player.x, py: this.player.y };
     }
     const horizontal = Number(this.cursorKeys.right.isDown || this.right.isDown) -
       Number(this.cursorKeys.left.isDown || this.left.isDown);
@@ -42,6 +42,10 @@ export class PlayerMovement {
       y: magnitude === 0 ? 0 : vertical / magnitude,
       sprint,
       facing: this.facing,
+      // Read after the current frame's Arcade physics step (scene.update runs
+      // after the physics UPDATE event), so this is the collision-resolved spot.
+      px: this.player.x,
+      py: this.player.y,
     };
   }
 

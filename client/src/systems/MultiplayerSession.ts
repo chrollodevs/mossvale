@@ -1,6 +1,7 @@
 import { Client, type Room } from "@colyseus/sdk";
 import {
   MOSSVALE_ROOM_NAME,
+  type CopperClaimResult,
   type MossvaleRoomSnapshot,
   type NetworkPlayerSnapshot,
   type PvpAttackEvent,
@@ -34,7 +35,7 @@ export class MultiplayerSession {
   private travelRequestId = 0;
   private attackRequestId = 0;
   private lastServerHealth: { readonly hp: number; readonly maxHp: number } | null = null;
-  private readonly pendingStationClaims = new Map<number, (accepted: boolean) => void>();
+  private readonly pendingStationClaims = new Map<number, (result: CopperClaimResult) => void>();
   private readonly pendingTravelRequests = new Map<number, (result: RegionTravelResult) => void>();
   private readonly playerListeners = new Set<(players: readonly ConnectedPlayer[], ownSessionId: string) => void>();
   private readonly pvpListeners = new Set<(event: PvpImpactEvent) => void>();
@@ -73,18 +74,18 @@ export class MultiplayerSession {
     room.send("input", input);
   }
 
-  claimCopperStation(stationId: number): Promise<boolean> {
+  claimCopperStation(stationId: number): Promise<CopperClaimResult> {
     const room = this.room;
-    if (room === null) return Promise.resolve(true);
+    if (room === null) return Promise.resolve({ accepted: true });
     const requestId = ++this.claimRequestId;
     return new Promise((resolve) => {
       const timeout = window.setTimeout(() => {
         this.pendingStationClaims.delete(requestId);
-        resolve(false);
+        resolve({ accepted: false });
       }, 1_500);
-      this.pendingStationClaims.set(requestId, (accepted) => {
+      this.pendingStationClaims.set(requestId, (result) => {
         window.clearTimeout(timeout);
-        resolve(accepted);
+        resolve(result);
       });
       room.send("copper:claim", { stationId, requestId });
     });
@@ -200,7 +201,14 @@ export class MultiplayerSession {
       if (typeof payload !== "object" || payload === null) return;
       const result = payload as Record<string, unknown>;
       if (!Number.isInteger(result.requestId) || typeof result.accepted !== "boolean") return;
-      this.pendingStationClaims.get(result.requestId as number)?.(result.accepted);
+      const reason = result.reason === "occupied" || result.reason === "too_far"
+        ? result.reason
+        : undefined;
+      const claim: CopperClaimResult = {
+        accepted: result.accepted,
+        ...(reason !== undefined ? { reason } : {}),
+      };
+      this.pendingStationClaims.get(result.requestId as number)?.(claim);
       this.pendingStationClaims.delete(result.requestId as number);
     });
     room.onMessage("region:travel-result", (payload: unknown) => {
@@ -295,7 +303,8 @@ export class MultiplayerSession {
   }
 
   private resolvePendingClaims(accepted: boolean): void {
-    for (const resolve of this.pendingStationClaims.values()) resolve(accepted);
+    const result: CopperClaimResult = { accepted };
+    for (const resolve of this.pendingStationClaims.values()) resolve(result);
     this.pendingStationClaims.clear();
   }
 

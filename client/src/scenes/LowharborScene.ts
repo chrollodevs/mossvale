@@ -21,7 +21,7 @@ import { registerItemIcons } from "../ui/ItemIconRegistry";
 import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
 import type { PvpImpactEvent } from "../../../shared/src/multiplayer.js";
-import { lowharborWaterObstacles } from "../../../shared/src/worldCollision.js";
+import { getRegionObstacles, isSegmentBlocked, PLAYER_BODY, lowharborWaterObstacles } from "../../../shared/src/worldCollision.js";
 import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
 import { WEAPON_DEFINITIONS, type WeaponId } from "../systems/WeaponDefinitions";
 
@@ -228,9 +228,21 @@ export class LowharborScene extends Phaser.Scene {
     this.movement.update(time);
     this.launchData.multiplayer.updateInput(this.movement.getNetworkInput(), _delta);
     const networkBlend = 1 - Math.exp(-_delta / 85);
+    const remoteObstacles = getRegionObstacles("lowharbor");
     for (const remote of this.remotePlayers.values()) {
-      remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, networkBlend);
-      remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, networkBlend);
+      // Snap across geometry so remote players never lerp (and clip) through the
+      // sea rails, houses, or shoreline rocks.
+      if (isSegmentBlocked(
+        remote.sprite.x, remote.sprite.y,
+        remote.snapshot.x, remote.snapshot.y,
+        remoteObstacles, PLAYER_BODY.halfWidth, PLAYER_BODY.halfHeight, PLAYER_BODY.centerOffsetY,
+      )) {
+        remote.sprite.x = remote.snapshot.x;
+        remote.sprite.y = remote.snapshot.y;
+      } else {
+        remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, networkBlend);
+        remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, networkBlend);
+      }
       remote.sprite.showPose(remote.snapshot.facing, remote.snapshot.moving && !remote.snapshot.dead, false, time);
       remote.sprite.setAlpha(remote.snapshot.dead ? 0.25 : 1);
       remote.label.setPosition(remote.sprite.x, remote.sprite.y - 57).setDepth(remote.sprite.y + 60);

@@ -14,6 +14,16 @@ export interface PlayerInputMessage {
   readonly y: number;
   readonly sprint: boolean;
   readonly facing: PlayerFacing;
+  // The client's actual collision-resolved world position for this frame.
+  readonly px?: number;
+  readonly py?: number;
+}
+
+export type CopperClaimRejection = "occupied" | "too_far";
+
+export interface CopperClaimResult {
+  readonly accepted: boolean;
+  readonly reason?: CopperClaimRejection;
 }
 
 export interface NetworkPlayerSnapshot {

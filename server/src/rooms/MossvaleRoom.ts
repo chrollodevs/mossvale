@@ -24,6 +24,16 @@ const COPPER_LADLE_STATIONS = [
 ] as const;
 const COPPER_LADLE_CLAIM_RANGE = 88;
 
+// Slack (world px) granted to a client's reported position beyond the distance
+// the body could physically cover in the elapsed time, and beyond a server-side
+// replay of the submitted direction. Small enough to block teleporting/clipping,
+// large enough to absorb frame-timing jitter and wall-sliding.
+const POSE_TOLERANCE = 28;
+const PATH_TOLERANCE = 28;
+// A reported pose newer than this suppresses server-side dead-reckoning so the
+// server never integrates movement on top of a position the client already owns.
+const POSE_FRESH_MS = 200;
+
 // Authoritative collision geometry, computed once from the shared module.
 const REGION_COLLISION: Readonly<Record<Region, readonly AABB[]>> = {
   mossvale: getRegionObstacles("mossvale"),
@@ -34,17 +44,147 @@ function regionOf(value: string): Region {
   return value === "lowharbor" ? "lowharbor" : "mossvale";
 }
 
-type Region = "mossvale" | "lowharbor";
-interface PlayerInputMessage { x: number; y: number; sprint: boolean; facing: PlayerFacing }
+// Axis-separated AABB resolution against feet position (x, y). Moves along X,
+// then Y, clamping against each overlapping obstacle so the body slides along
+// edges instead of stopping or tunnelling. Pure: identical inputs always yield
+// identical outputs, so the server can replay a client's submitted direction to
+// sanity-check its reported position. Uses the shared body metrics and geometry.
+function resolveMovement(
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  bounds: { readonly width: number; readonly height: number },
+  obstacles: readonly AABB[],
+): { x: number; y: number } {
+  const halfWidth = PLAYER_BODY.halfWidth;
+  const halfHeight = PLAYER_BODY.halfHeight;
+  const offsetY = PLAYER_BODY.centerOffsetY;
+  let nextX = x;
+  let nextY = y;
+
+  if (dx !== 0) {
+    nextX = Math.max(halfWidth, Math.min(bounds.width - halfWidth, x + dx));
+    const centerY = y + offsetY;
+    for (const obstacle of obstacles) {
+      const minX = obstacle.x - obstacle.width / 2;
+      const maxX = obstacle.x + obstacle.width / 2;
+      const minY = obstacle.y - obstacle.height / 2;
+      const maxY = obstacle.y + obstacle.height / 2;
+      if (centerY + halfHeight <= minY || centerY - halfHeight >= maxY) continue;
+      if (nextX + halfWidth <= minX || nextX - halfWidth >= maxX) continue;
+      nextX = dx > 0 ? Math.min(nextX, minX - halfWidth) : Math.max(nextX, maxX + halfWidth);
+    }
+  }
+
+  if (dy !== 0) {
+    nextY = Math.max(
+      halfHeight - offsetY,
+      Math.min(bounds.height - halfHeight - offsetY, y + dy),
+    );
+    const centerX = nextX;
+    for (const obstacle of obstacles) {
+      const minX = obstacle.x - obstacle.width / 2;
+      const maxX = obstacle.x + obstacle.width / 2;
+      const minY = obstacle.y - obstacle.height / 2;
+      const maxY = obstacle.y + obstacle.height / 2;
+      if (centerX + halfWidth <= minX || centerX - halfWidth >= maxX) continue;
+      if (nextY + offsetY + halfHeight <= minY || nextY + offsetY - halfHeight >= maxY) continue;
+      nextY = dy > 0
+        ? Math.min(nextY, minY - offsetY - halfHeight)
+        : Math.max(nextY, maxY - offsetY + halfHeight);
+    }
+  }
+
+  return { x: nextX, y: nextY };
+}
+
+// Decide whether a client's reported feet position is physically plausible given
+// the last accepted position, the elapsed time, and the submitted direction.
+// Rejects: out-of-bounds bodies, positions overlapping obstacles, displacements
+// faster than sprint speed allows, and displacements inconsistent with a replay
+// of the submitted direction (i.e. teleporting through geometry).
+function validateReportedPosition(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  dirX: number,
+  dirY: number,
+  elapsedMs: number,
+  bounds: { readonly width: number; readonly height: number },
+  obstacles: readonly AABB[],
+): boolean {
+  const halfWidth = PLAYER_BODY.halfWidth;
+  const halfHeight = PLAYER_BODY.halfHeight;
+  const offsetY = PLAYER_BODY.centerOffsetY;
+
+  if (toX < halfWidth || toX > bounds.width - halfWidth) return false;
+  if (toY < halfHeight - offsetY || toY > bounds.height - halfHeight - offsetY) return false;
+
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  const distance = Math.hypot(dx, dy);
+  const maxDistance = (SPRINT_SPEED * Math.max(elapsedMs, 0)) / 1000 + POSE_TOLERANCE;
+  if (distance > maxDistance) return false;
+
+  const centerX = toX;
+  const centerY = toY + offsetY;
+  for (const obstacle of obstacles) {
+    const minX = obstacle.x - obstacle.width / 2;
+    const maxX = obstacle.x + obstacle.width / 2;
+    const minY = obstacle.y - obstacle.height / 2;
+    const maxY = obstacle.y + obstacle.height / 2;
+    if (
+      centerX + halfWidth > minX &&
+      centerX - halfWidth < maxX &&
+      centerY + halfHeight > minY &&
+      centerY - halfHeight < maxY
+    ) {
+      return false;
+    }
+  }
+
+  if (distance > 0.0001) {
+    const length = Math.hypot(dirX, dirY);
+    if (length > 0) {
+      const replay = resolveMovement(
+        fromX,
+        fromY,
+        (dirX / length) * distance,
+        (dirY / length) * distance,
+        bounds,
+        obstacles,
+      );
+      if (Math.hypot(replay.x - toX, replay.y - toY) > PATH_TOLERANCE) return false;
+    }
+  }
+
+  return true;
+}
+
+interface PlayerInputMessage {
+  x: number;
+  y: number;
+  sprint: boolean;
+  facing: PlayerFacing;
+  px?: number;
+  py?: number;
+}
 interface KnockbackState { readonly vx: number; readonly vy: number; readonly until: number }
 
 function isPlayerInputMessage(value: unknown): value is PlayerInputMessage {
   if (typeof value !== "object" || value === null) return false;
   const input = value as Record<string, unknown>;
-  return typeof input.x === "number" && Number.isFinite(input.x) && Math.abs(input.x) <= 1 &&
+  if (!(typeof input.x === "number" && Number.isFinite(input.x) && Math.abs(input.x) <= 1 &&
     typeof input.y === "number" && Number.isFinite(input.y) && Math.abs(input.y) <= 1 &&
     typeof input.sprint === "boolean" &&
-    (input.facing === "north" || input.facing === "south" || input.facing === "east" || input.facing === "west");
+    (input.facing === "north" || input.facing === "south" || input.facing === "east" || input.facing === "west"))) {
+    return false;
+  }
+  if (input.px !== undefined && (typeof input.px !== "number" || !Number.isFinite(input.px))) return false;
+  if (input.py !== undefined && (typeof input.py !== "number" || !Number.isFinite(input.py))) return false;
+  return true;
 }
 
 function cleanPlayerName(value: unknown): string {
@@ -96,6 +236,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
 
   private readonly movementInputs = new Map<string, PlayerInputMessage>();
   private readonly lastInputAt = new Map<string, number>();
+  private readonly lastPoseAt = new Map<string, number>();
   private readonly registeredHomes = new Map<string, { x: number; y: number }>();
   private readonly lastAttackAt = new Map<string, { basic: number; ability: number; requestId: number }>();
   private readonly invulnerableUntil = new Map<string, number>();
@@ -116,6 +257,25 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       this.movementInputs.set(client.sessionId, payload);
       player.facing = payload.facing;
       player.moving = payload.x !== 0 || payload.y !== 0;
+
+      // Clients that report their collision-resolved position (px/py) own their
+      // movement: adopt it when physically plausible, otherwise keep the last
+      // accepted position so a tampered/desynced client cannot teleport or clip
+      // through geometry. The pose timestamp advances on every reported pose so
+      // the simulator suppresses dead-reckoning while the client is authoritative.
+      // Clients that omit px/py fall back to server-side dead-reckoning.
+      if (payload.px === undefined || payload.py === undefined) return;
+      const lastPoseAt = this.lastPoseAt.get(client.sessionId) ?? now;
+      this.lastPoseAt.set(client.sessionId, now);
+      const bounds = player.region === "lowharbor" ? LOWHARBOR_BOUNDS : MOSSVALE_BOUNDS;
+      const obstacles = REGION_COLLISION[regionOf(player.region)];
+      if (validateReportedPosition(
+        player.x, player.y, payload.px, payload.py,
+        payload.x, payload.y, now - lastPoseAt, bounds, obstacles,
+      )) {
+        player.x = payload.px;
+        player.y = payload.py;
+      }
     });
 
     this.onMessage("region:travel", (client, payload: unknown) => {
@@ -152,6 +312,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         player.moving = false;
         this.movementInputs.delete(client.sessionId);
         this.lastInputAt.delete(client.sessionId);
+        this.lastPoseAt.set(client.sessionId, Date.now());
         this.knockbacks.delete(client.sessionId);
       }
       client.send("region:travel-result", { requestId, accepted, region: player.region, x: player.x, y: player.y });
@@ -215,14 +376,17 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       if (player === undefined || player.region !== "mossvale" || player.dead) return;
       const station = COPPER_LADLE_STATIONS.find((entry) => entry.id === stationId);
       if (station === undefined || Math.hypot(player.x - station.x, player.y - station.y) > COPPER_LADLE_CLAIM_RANGE) {
-        client.send("copper:claim-result", { requestId, accepted: false });
+        client.send("copper:claim-result", { requestId, accepted: false, reason: "too_far" });
         return;
       }
       const occupied = Array.from(this.state.players.entries()).some(([sessionId, other]) =>
         sessionId !== client.sessionId && other.copperStation === stationId);
-      const accepted = !occupied;
-      if (accepted) player.copperStation = stationId as number;
-      client.send("copper:claim-result", { requestId, accepted });
+      if (occupied) {
+        client.send("copper:claim-result", { requestId, accepted: false, reason: "occupied" });
+        return;
+      }
+      player.copperStation = stationId as number;
+      client.send("copper:claim-result", { requestId, accepted: true });
     });
     this.onMessage("copper:release", (client) => {
       const player = this.state.players.get(client.sessionId);
@@ -257,12 +421,14 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         : player.maxHp;
     }
     this.state.players.set(client.sessionId, player);
+    this.lastPoseAt.set(client.sessionId, Date.now());
   }
 
   override onLeave(client: Client): void {
     this.state.players.delete(client.sessionId);
     this.movementInputs.delete(client.sessionId);
     this.lastInputAt.delete(client.sessionId);
+    this.lastPoseAt.delete(client.sessionId);
     this.registeredHomes.delete(client.sessionId);
     this.lastAttackAt.delete(client.sessionId);
     this.invulnerableUntil.delete(client.sessionId);
@@ -347,6 +513,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
           player.dead = false;
           player.moving = false;
           this.respawnAt.delete(sessionId);
+          this.lastPoseAt.set(sessionId, now);
           this.invulnerableUntil.set(sessionId, now + 1_000);
           this.broadcast("pvp:respawn", { sessionId, x: home.x, y: home.y, hp: player.hp });
         }
@@ -369,6 +536,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         player.moving = false;
         continue;
       }
+      // The client owns its position and reports it every frame; while a fresh
+      // pose is on record, do not dead-reckon on top of it (that would double the
+      // speed and fight the client's own collision). Only extrapolate when the
+      // client has gone quiet.
+      if (now - (this.lastPoseAt.get(sessionId) ?? 0) < POSE_FRESH_MS) continue;
       const length = Math.hypot(input.x, input.y);
       if (length === 0) continue;
       const speed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
@@ -381,64 +553,24 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     }
   }
 
-  // Axis-separated AABB resolution: move along X, then Y, clamping against each
-  // overlapping obstacle so the player slides along edges instead of stopping or
-  // tunnelling. Uses the same geometry and player body metrics as the client.
+  // Axis-separated AABB resolution against the player's authoritative feet
+  // position. Delegates to the shared pure resolver so server and client move
+  // bodies through identical geometry.
   private moveWithCollision(
-    player: MossvalePlayer,
+    player: InstanceType<typeof MossvalePlayer>,
     dx: number,
     dy: number,
     bounds: { readonly width: number; readonly height: number },
   ): void {
-    if (dx !== 0) this.resolveAxis(player, dx, true, bounds);
-    if (dy !== 0) this.resolveAxis(player, dy, false, bounds);
-  }
-
-  private resolveAxis(
-    player: MossvalePlayer,
-    delta: number,
-    isHorizontal: boolean,
-    bounds: { readonly width: number; readonly height: number },
-  ): void {
-    const halfWidth = PLAYER_BODY.halfWidth;
-    const halfHeight = PLAYER_BODY.halfHeight;
-    const offsetY = PLAYER_BODY.centerOffsetY;
-    const obstacles = REGION_COLLISION[regionOf(player.region)];
-
-    if (isHorizontal) {
-      let nextX = Math.max(halfWidth, Math.min(bounds.width - halfWidth, player.x + delta));
-      const centerY = player.y + offsetY;
-      for (const obstacle of obstacles) {
-        const minX = obstacle.x - obstacle.width / 2;
-        const maxX = obstacle.x + obstacle.width / 2;
-        const minY = obstacle.y - obstacle.height / 2;
-        const maxY = obstacle.y + obstacle.height / 2;
-        if (centerY + halfHeight <= minY || centerY - halfHeight >= maxY) continue;
-        if (nextX + halfWidth <= minX || nextX - halfWidth >= maxX) continue;
-        nextX = delta > 0
-          ? Math.min(nextX, minX - halfWidth)
-          : Math.max(nextX, maxX + halfWidth);
-      }
-      player.x = nextX;
-      return;
-    }
-
-    let nextY = Math.max(
-      halfHeight - offsetY,
-      Math.min(bounds.height - halfHeight - offsetY, player.y + delta),
+    const resolved = resolveMovement(
+      player.x,
+      player.y,
+      dx,
+      dy,
+      bounds,
+      REGION_COLLISION[regionOf(player.region)],
     );
-    const centerX = player.x;
-    for (const obstacle of obstacles) {
-      const minX = obstacle.x - obstacle.width / 2;
-      const maxX = obstacle.x + obstacle.width / 2;
-      const minY = obstacle.y - obstacle.height / 2;
-      const maxY = obstacle.y + obstacle.height / 2;
-      if (centerX + halfWidth <= minX || centerX - halfWidth >= maxX) continue;
-      if (nextY + offsetY + halfHeight <= minY || nextY + offsetY - halfHeight >= maxY) continue;
-      nextY = delta > 0
-        ? Math.min(nextY, minY - offsetY - halfHeight)
-        : Math.max(nextY, maxY - offsetY + halfHeight);
-    }
-    player.y = nextY;
+    player.x = resolved.x;
+    player.y = resolved.y;
   }
 }

@@ -241,3 +241,39 @@ const REGION_OBSTACLES: Readonly<Record<Region, readonly AABB[]>> = {
 export function getRegionObstacles(region: Region): readonly AABB[] {
   return REGION_OBSTACLES[region];
 }
+
+// True if the straight segment between two feet positions (interpreted as the
+// player's collision body) passes through any obstacle. Used by remote-player
+// rendering to avoid interpolating (and visibly clipping) across rocks/walls.
+export function isSegmentBlocked(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  obstacles: readonly AABB[],
+  halfWidth: number,
+  halfHeight: number,
+  centerOffsetY: number,
+  samples = 10,
+): boolean {
+  for (let step = 1; step <= samples; step += 1) {
+    const t = step / samples;
+    const cx = x0 + (x1 - x0) * t;
+    const cy = y0 + (y1 - y0) * t + centerOffsetY;
+    for (const obstacle of obstacles) {
+      const minX = obstacle.x - obstacle.width / 2;
+      const maxX = obstacle.x + obstacle.width / 2;
+      const minY = obstacle.y - obstacle.height / 2;
+      const maxY = obstacle.y + obstacle.height / 2;
+      if (
+        cx + halfWidth > minX &&
+        cx - halfWidth < maxX &&
+        cy + halfHeight > minY &&
+        cy - halfHeight < maxY
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
