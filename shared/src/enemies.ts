@@ -106,7 +106,7 @@ export const LOWHARBOR_ENEMY_SPAWNS: readonly EnemySpawnDef[] = [
   { id: "lowharbor-saltwind-bat", kind: "cave_bat", x: 825, y: 545 },
 ];
 
-// The replayable Gale Keeper finale: one boss plus three supporting hostiles.
+// The replayable Gale Keeper finale: one boss plus four supporting hostiles.
 // These are server-authoritative and shared in multiplayer; they are never
 // duplicated by the ordinary multiplayer population multiplier.
 export const GALE_ENCOUNTER_SPAWNS: readonly EnemySpawnDef[] = [
@@ -114,6 +114,7 @@ export const GALE_ENCOUNTER_SPAWNS: readonly EnemySpawnDef[] = [
   { id: "gale-support-skirmisher-1", kind: "echo_skirmisher", x: 930, y: 1010 },
   { id: "gale-support-bat-1", kind: "cave_bat", x: 960, y: 1120 },
   { id: "gale-support-guardian", kind: "echo_guardian", x: 880, y: 1080 },
+  { id: "gale-support-archivist", kind: "echo_archivist", x: 1210, y: 1010 },
 ];
 
 // Multiplayer multiplies only ordinary (non-boss) enemies; bosses keep the

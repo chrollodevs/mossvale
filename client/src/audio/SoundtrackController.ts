@@ -560,7 +560,7 @@ export class SoundtrackController {
     }
   }
 
-  private preloadZone(zone: MusicZone): void {
+  preloadZone(zone: MusicZone): void {
     this.tracks.forEach((track, index) => {
       if (track.zones !== undefined && track.zones.includes(zone)) {
         this.prepareTrack(index);

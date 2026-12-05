@@ -140,11 +140,19 @@ export class LowharborScene extends Phaser.Scene {
   private cinematic: {
     readonly container: Phaser.GameObjects.Container;
     readonly text: Phaser.GameObjects.Text;
-    readonly skip: Phaser.GameObjects.Text;
+    readonly prompt: Phaser.GameObjects.Text;
+    readonly portrait: Phaser.GameObjects.Image | null;
+    readonly tweens: Phaser.Tweens.Tween[];
     readonly full: string;
   } | null = null;
   private cinematicVoiceDone = false;
+  private cinematicTextDone = false;
   private cinematicShownChars = 0;
+  private cinematicEmphasisStage = 0;
+  private cinematicPortraitBase: {
+    readonly scale: number;
+    readonly shadow: Phaser.GameObjects.Image;
+  } | null = null;
   private galeSkipKey: Phaser.Input.Keyboard.Key | null = null;
   private galeConfirmKey: Phaser.Input.Keyboard.Key | null = null;
 
@@ -160,6 +168,9 @@ export class LowharborScene extends Phaser.Scene {
     this.load.image("lowharbor-coast-props", `${root}beach-props.png`);
     this.load.image("lowharbor-collectibles", `${root}beach-collectibles.png`);
     this.load.image("lowharbor-public-bus", `${root}public-bus.png`);
+    if (!this.textures.exists("gale-keeper-portrait")) {
+      this.load.image("gale-keeper-portrait", `${import.meta.env.BASE_URL}assets/gale/gale-keeper-portrait.png`);
+    }
     const characters = `${import.meta.env.BASE_URL}assets/third-party/pixel-crawler/characters/`;
     if (!this.textures.exists("lowharbor-npc-peasant")) {
       this.load.spritesheet("lowharbor-npc-peasant", `${characters}peasant-a-idle.png`, { frameWidth: 64, frameHeight: 64 });
@@ -203,7 +214,7 @@ export class LowharborScene extends Phaser.Scene {
     this.movement = new PlayerMovement(this, this.player);
     const keyboard = this.input.keyboard;
     if (keyboard !== null) {
-      this.galeSkipKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC, false);
+      this.galeSkipKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ENTER, false);
       this.galeConfirmKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE, false);
     }
     this.footstepEffects = new FootstepEffects(this);
@@ -288,7 +299,7 @@ export class LowharborScene extends Phaser.Scene {
     if (this.galeActive && this.galePhase === "cinematic") {
       const confirmJust = this.galeConfirmKey !== null ? Phaser.Input.Keyboard.JustDown(this.galeConfirmKey) : false;
       const skipJust = this.galeSkipKey !== null ? Phaser.Input.Keyboard.JustDown(this.galeSkipKey) : false;
-      if (this.launchData.multiplayer.isConnected ? skipJust : confirmJust) {
+      if (confirmJust || skipJust) {
         this.handleGaleCinematicInput();
       }
     }
@@ -1422,13 +1433,21 @@ export class LowharborScene extends Phaser.Scene {
     this.galeEncounterId = message.encounterId;
     this.galeReady = false;
     this.cinematicVoiceDone = false;
+    this.cinematicTextDone = false;
     this.cinematicShownChars = 0;
+    this.cinematicEmphasisStage = 0;
     // The player is input-locked for the whole cinematic; keep them safe from
     // any stray enemy so the lock can never turn into a death.
     this.launchData.combatState.grantInvulnerability(this.time.now + 600_000);
+    // Preload every cue the finale needs before the introduction starts, then
+    // begin the opening presentation track.
+    this.launchData.soundtrack.preloadZone("gale-buildup");
+    this.launchData.soundtrack.preloadZone("gale-battle");
+    this.launchData.gameAudio.preloadVoice("boss");
     this.launchData.soundtrack.setCombatEncounter(true, "gale-buildup");
     const full = "You awaken me? After eons of slumber, your insignificant presence dares to disturb my peace. Do you comprehend the magnitude of your insolence? I have seen civilizations rise and fall, stars ignite and fade. Your fleeting existence is but a whisper in the winds of time. Tremble, mortal, for the ancient darkness stirs once more.";
     this.showGaleCinematicOverlay(full);
+    this.launchData.gameAudio.stopCharacterVoice();
     this.launchData.gameAudio.playCharacterVoice(
       "boss",
       () => this.onGaleVoiceEnded(),
@@ -1438,9 +1457,13 @@ export class LowharborScene extends Phaser.Scene {
         this.revealGaleText(target);
       },
     );
-    // Failsafe: never trap the player if the recording cannot load or play.
-    this.time.delayedCall(20_000, () => {
-      if (this.galeActive && this.galePhase === "cinematic" && !this.galeReady) this.finishGaleCinematic("audio_failed");
+    // Failsafe: if the recording never loads or reports progress, reveal the
+    // text and offer Continue. This NEVER starts the battle on a timer.
+    this.time.delayedCall(15_000, () => {
+      if (!this.galeActive || this.galePhase !== "cinematic" || this.galeReady) return;
+      this.cinematicVoiceDone = true;
+      if (this.cinematic !== null) this.revealGaleText(this.cinematic.full.length);
+      this.updateGaleContinuePrompt();
     });
   }
 
@@ -1448,28 +1471,79 @@ export class LowharborScene extends Phaser.Scene {
     this.destroyGaleCinematic();
     const camera = this.cameras.main;
     const cx = camera.width / 2;
-    const cy = camera.height / 2;
-    const shade = this.add.rectangle(0, 0, camera.width, camera.height, 0x10241c, 0.72).setOrigin(0).setScrollFactor(0).setDepth(9500);
-    const portrait = this.textures.exists("necromancer-sheet")
-      ? this.add.image(cx, cy - 120, "necromancer-sheet", 0).setScrollFactor(0).setDepth(9501).setScale(1.4)
-      : this.add.text(cx, cy - 120, "THE GALE KEEPER", {
-        fontFamily: "Georgia, serif", fontSize: "20px", color: "#9fe0d0",
-        stroke: "#10241c", strokeThickness: 4,
-      }).setOrigin(0.5).setScrollFactor(0).setDepth(9501);
-    const panel = this.add.rectangle(cx, cy + 90, camera.width - 80, 190, 0x1d3a2c, 0.92).setStrokeStyle(3, 0x8fbf7a, 0.9).setScrollFactor(0).setDepth(9501);
-    const text = this.add.text(cx, cy + 30, "", {
-      fontFamily: "Georgia, serif", fontSize: "15px", color: "#e8f3d6",
-      align: "center", wordWrap: { width: camera.width - 140 }, lineSpacing: 6,
-    }).setOrigin(0.5).setScrollFactor(0).setDepth(9502);
-    const multiplayer = this.launchData.multiplayer.isConnected;
-    const skip = this.add.text(camera.width - 40, camera.height - 30, multiplayer ? "Esc — skip" : "", {
-      fontFamily: "Georgia, serif", fontSize: "12px", color: "#cfe6b8",
-    }).setOrigin(1, 1).setScrollFactor(0).setDepth(9502).setVisible(multiplayer);
-    this.cinematic = { container: this.add.container(0, 0, [shade, portrait, panel, text, skip]).setDepth(9500), text, skip, full };
-    if (!multiplayer) {
-      // Solo: no skip until the voice finishes.
-      skip.setVisible(false);
+    const panelW = Math.min(520, camera.width - 60);
+    const panelH = 176;
+    const panelY = camera.height - panelH / 2 - 20;
+    const panelTop = panelY - panelH / 2;
+    // A light dim keeps the Lowharbor world visible around the dialogue.
+    const shade = this.add.rectangle(0, 0, camera.width, camera.height, 0x0c1f17, 0.26)
+      .setOrigin(0).setScrollFactor(0).setDepth(9500);
+
+    const tweens: Phaser.Tweens.Tween[] = [];
+    const portraitChildren: Phaser.GameObjects.GameObject[] = [];
+    let portrait: Phaser.GameObjects.Image | null = null;
+    this.cinematicPortraitBase = null;
+    const portraitBottom = panelTop + 10;
+    if (this.textures.exists("gale-keeper-portrait")) {
+      // The painted portrait is downscaled, so use linear filtering for this
+      // texture to avoid the aliasing a global nearest-neighbour filter adds.
+      this.textures.get("gale-keeper-portrait").setFilter(Phaser.Textures.FilterMode.LINEAR);
+      const src = this.textures.get("gale-keeper-portrait").getSourceImage();
+      const srcH = src instanceof HTMLImageElement || src instanceof HTMLCanvasElement ? src.height : 533;
+      const targetH = Math.min(camera.height * 0.42, 236);
+      const scale = targetH / srcH;
+      // Soft silhouette behind the portrait separates it from the environment
+      // without altering the creature's own colors.
+      const shadow = this.add.image(3, 4, "gale-keeper-portrait")
+        .setOrigin(0.5, 1).setScale(scale * 1.03).setTint(0x000000).setAlpha(0.3);
+      portrait = this.add.image(0, 0, "gale-keeper-portrait")
+        .setOrigin(0.5, 1).setScale(scale);
+      // Wrapper carries the idle breathing so it never fights the emphasis pulse.
+      const group = this.add.container(cx, portraitBottom, [shadow, portrait]);
+      portraitChildren.push(group);
+      tweens.push(this.tweens.add({
+        targets: group, scaleY: 1.015, scaleX: 1.006,
+        y: portraitBottom - 3, duration: 1700, yoyo: true, repeat: -1, ease: "Sine.easeInOut",
+      }));
+      tweens.push(this.tweens.add({
+        targets: shadow, alpha: 0.24, duration: 1700, yoyo: true, repeat: -1, ease: "Sine.easeInOut",
+      }));
+      this.cinematicPortraitBase = { scale, shadow };
     }
+
+    // Compact floating vintage panel: dark forest-green, cream text, thin border.
+    const panel = this.add.rectangle(cx, panelY, panelW, panelH, 0x16261d, 0.95)
+      .setStrokeStyle(2, 0x8a6b3f, 0.95).setScrollFactor(0).setDepth(9503);
+    const heading = this.add.text(cx - panelW / 2 + 18, panelY - panelH / 2 + 12, "THE GALE KEEPER", {
+      fontFamily: "Georgia, serif", fontSize: "12px", color: "#e9d8a6", fontStyle: "bold",
+    }).setScrollFactor(0).setDepth(9504);
+    const text = this.add.text(cx, panelY - 6, "", {
+      fontFamily: "Georgia, serif", fontSize: "14px", color: "#efe6c8",
+      align: "center", wordWrap: { width: panelW - 44 }, lineSpacing: 5,
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(9504);
+    const prompt = this.add.text(cx, panelY + panelH / 2 - 16, "", {
+      fontFamily: "Georgia, serif", fontSize: "12px", color: "#d8c48a",
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(9504);
+    const children: Phaser.GameObjects.GameObject[] = [shade, ...portraitChildren, panel, heading, text, prompt];
+    this.cinematic = {
+      container: this.add.container(0, 0, children).setDepth(9500),
+      text,
+      prompt,
+      portrait,
+      tweens,
+      full,
+    };
+  }
+
+  private updateGaleContinuePrompt(): void {
+    if (this.cinematic === null) return;
+    const ready = this.cinematicVoiceDone && this.cinematicTextDone;
+    if (!ready) {
+      this.cinematic.prompt.setText("");
+      return;
+    }
+    const multiplayer = this.launchData.multiplayer.isConnected;
+    this.cinematic.prompt.setText(multiplayer ? "Space / Enter — ready" : "Space / Enter — continue");
   }
 
   private revealGaleText(count: number): void {
@@ -1477,22 +1551,47 @@ export class LowharborScene extends Phaser.Scene {
     if (count <= this.cinematicShownChars) return;
     this.cinematicShownChars = Math.min(this.cinematic.full.length, count);
     this.cinematic.text.setText(this.cinematic.full.slice(0, this.cinematicShownChars));
+    this.pulseGalePortrait();
+    if (this.cinematicShownChars >= this.cinematic.full.length) {
+      this.cinematicTextDone = true;
+      this.updateGaleContinuePrompt();
+    }
+  }
+
+  private pulseGalePortrait(): void {
+    const base = this.cinematicPortraitBase;
+    const portrait = this.cinematic?.portrait ?? null;
+    if (base === null || portrait === null) return;
+    const progress = this.cinematicShownChars / Math.max(1, this.cinematic!.full.length);
+    // Two restrained emphasis beats as the Keeper's voice rises.
+    const stage = progress >= 0.66 ? 2 : progress >= 0.33 ? 1 : 0;
+    if (stage <= this.cinematicEmphasisStage) return;
+    this.cinematicEmphasisStage = stage;
+    const pulse = this.tweens.add({
+      targets: portrait,
+      scaleX: base.scale * (stage === 2 ? 1.05 : 1.03),
+      scaleY: base.scale * (stage === 2 ? 1.05 : 1.03),
+      duration: stage === 2 ? 260 : 200,
+      yoyo: true,
+      ease: "Sine.easeOut",
+    });
+    this.cinematic?.tweens.push(pulse);
   }
 
   private onGaleVoiceEnded(): void {
     this.cinematicVoiceDone = true;
+    // Reveal the remainder, but never auto-close: Continue appears only once
+    // BOTH the voice and the full text are complete, and the player confirms.
     if (this.cinematic !== null) this.revealGaleText(this.cinematic.full.length);
-    if (this.launchData.multiplayer.isConnected) {
-      this.finishGaleCinematic("finished");
-    } else {
-      // Solo: reveal the remainder, then wait for Continue (Space).
-      this.cinematic?.skip.setText("Space — continue").setVisible(true);
-    }
+    this.updateGaleContinuePrompt();
   }
 
   private finishGaleCinematic(reason: "finished" | "skipped" | "audio_failed"): void {
     if (!this.galeActive || this.galePhase !== "cinematic" || this.galeReady) return;
+    // Require the full introduction to be revealed before advancing.
+    if (!this.cinematicVoiceDone || !this.cinematicTextDone) return;
     this.galeReady = true;
+    this.launchData.gameAudio.stopCharacterVoice();
     this.destroyGaleCinematic();
     if (this.launchData.multiplayer.isConnected) {
       this.launchData.multiplayer.sendGaleCinematicReady(this.galeEncounterId, reason);
@@ -1503,24 +1602,18 @@ export class LowharborScene extends Phaser.Scene {
   }
 
   private handleGaleCinematicInput(): boolean {
-    if (!this.galeActive || this.galePhase !== "cinematic") return false;
-    if (this.launchData.multiplayer.isConnected) {
-      this.finishGaleCinematic("skipped");
-      return true;
-    }
-    // Solo: a single Continue press always advances. If the voice is still
-    // playing, finish the text first so nothing is lost.
-    if (!this.cinematicVoiceDone) {
-      this.cinematicVoiceDone = true;
-      if (this.cinematic !== null) this.revealGaleText(this.cinematic.full.length);
-    }
-    this.beginSoloGaleBattle();
+    if (!this.galeActive || this.galePhase !== "cinematic" || this.galeReady) return false;
+    // Consume input but do not advance until the voice and text are both done.
+    if (!this.cinematicVoiceDone || !this.cinematicTextDone) return true;
+    this.finishGaleCinematic("finished");
     return true;
   }
 
   private beginSoloGaleBattle(): void {
+    if (this.galePhase === "battle") return;
     this.galeActive = true;
     this.galePhase = "battle";
+    this.launchData.gameAudio.stopCharacterVoice();
     this.launchData.combatState.clearInvulnerability();
     this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
     this.startGaleStorm();
@@ -1547,9 +1640,11 @@ export class LowharborScene extends Phaser.Scene {
   }
 
   private beginGaleBattle(message: GaleBattleBeginMessage): void {
+    if (this.galePhase === "battle") return;
     this.galeEncounterId = message.encounterId;
     this.galeActive = true;
     this.galePhase = "battle";
+    this.launchData.gameAudio.stopCharacterVoice();
     this.launchData.combatState.clearInvulnerability();
     this.destroyGaleCinematic();
     this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
@@ -1580,6 +1675,7 @@ export class LowharborScene extends Phaser.Scene {
     this.galePhase = "idle";
     this.galeReady = false;
     this.destroyGaleCinematic();
+    this.launchData.gameAudio.stopCharacterVoice();
     this.stopGaleStorm();
     this.launchData.soundtrack.setCombatEncounter(false);
     this.launchData.gameAudio.setRainIntensity(0);
@@ -1624,8 +1720,11 @@ export class LowharborScene extends Phaser.Scene {
 
   private destroyGaleCinematic(): void {
     if (this.cinematic === null) return;
+    for (const tween of this.cinematic.tweens) tween.remove();
+    this.cinematic.tweens.length = 0;
     this.cinematic.container.destroy(true);
     this.cinematic = null;
+    this.cinematicPortraitBase = null;
   }
 
   private shutdown(): void {
@@ -1644,6 +1743,7 @@ export class LowharborScene extends Phaser.Scene {
     this.galeUnsubscribers.forEach((unsubscribe) => unsubscribe());
     this.galeUnsubscribers.length = 0;
     this.destroyGaleCinematic();
+    this.launchData.gameAudio.stopCharacterVoice();
     this.stopGaleStorm();
     this.galeActive = false;
     this.galePhase = "idle";

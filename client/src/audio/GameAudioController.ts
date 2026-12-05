@@ -1005,6 +1005,29 @@ export class GameAudioController {
     this.activeVoice.audio.volume = Math.min(1, Math.max(0, this.volume * voiceScale));
   }
 
+  preloadVoice(voiceId: CharacterVoiceId): void {
+    if (typeof Audio === "undefined") return;
+    let audio = this.voiceElements.get(voiceId);
+    if (audio === undefined) {
+      audio = new Audio(CHARACTER_VOICE_PATHS[voiceId]);
+      audio.preload = "auto";
+      this.voiceElements.set(voiceId, audio);
+    }
+    if (audio.networkState === 0) audio.load();
+  }
+
+  stopCharacterVoice(): void {
+    if (this.activeVoice === null) return;
+    const audio = this.activeVoice.audio;
+    this.activeVoice = null;
+    audio.pause();
+    try {
+      audio.currentTime = 0;
+    } catch {
+      // Ignore seek failures on unloaded media.
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     this.pendingEffects.length = 0;

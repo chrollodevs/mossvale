@@ -631,7 +631,9 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         enemy.alive = false;
         enemy.engaged = false;
         enemy.targetId = null;
-        enemy.respawnAt = isBossKind(enemy.kind) ? 0 : now + ENEMY_RESPAWN_DELAY_MS;
+        enemy.respawnAt = isBossKind(enemy.kind) || GALE_ENCOUNTER_IDS.has(enemy.id)
+          ? 0
+          : now + ENEMY_RESPAWN_DELAY_MS;
         if (enemy.id === GALE_BOSS_ID) this.enterGaleVictory(now);
       }
       this.broadcast("enemy:hit", {
@@ -1002,6 +1004,12 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
 
     for (const enemy of this.enemies.values()) {
       if (!enemy.alive) {
+        // Gale finale hostiles are a fixed encounter population: never respawn
+        // them mid-battle, or the beach would refill with supports over time.
+        if (GALE_ENCOUNTER_IDS.has(enemy.id)) {
+          enemy.respawnAt = 0;
+          continue;
+        }
         if (enemy.respawnAt > 0 && now >= enemy.respawnAt) {
           enemy.alive = true;
           enemy.hp = enemy.maxHp;
