@@ -1887,7 +1887,8 @@ export class FoundationScene extends Phaser.Scene {
 
     const seen = new Set<string>();
     for (const connected of players) {
-      if (connected.sessionId === ownSessionId || connected.state.region !== "mossvale") continue;
+      const region = connected.state.region ?? "mossvale";
+      if (connected.sessionId === ownSessionId || region !== "mossvale") continue;
       seen.add(connected.sessionId);
       let remote = this.remotePlayers.get(connected.sessionId);
       if (remote === undefined) {
