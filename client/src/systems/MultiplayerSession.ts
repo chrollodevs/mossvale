@@ -9,6 +9,7 @@ import {
   type CopperOpponentProgress,
   type CopperOrderMessage,
   type CopperProgressMessage,
+  type CopperReadyState,
   type CopperSyncResult,
   type MossvaleRoomSnapshot,
   type NetworkPlayerSnapshot,
@@ -56,6 +57,7 @@ export class MultiplayerSession {
   private readonly copperResultsListeners = new Set<(results: CopperMatchResults) => void>();
   private readonly copperAbortedListeners = new Set<(aborted: CopperMatchAborted) => void>();
   private readonly copperSyncListeners = new Set<(result: CopperSyncResult) => void>();
+  private readonly copperReadyListeners = new Set<(state: CopperReadyState) => void>();
   private copperInputSeq = 0;
   private players: readonly ConnectedPlayer[] = [];
   private readonly endpoint: string | null;
@@ -230,6 +232,11 @@ export class MultiplayerSession {
   subscribeCopperSync(listener: (result: CopperSyncResult) => void): () => void {
     this.copperSyncListeners.add(listener);
     return () => this.copperSyncListeners.delete(listener);
+  }
+
+  subscribeCopperReady(listener: (state: CopperReadyState) => void): () => void {
+    this.copperReadyListeners.add(listener);
+    return () => this.copperReadyListeners.delete(listener);
   }
 
   async leave(): Promise<void> {
@@ -455,6 +462,13 @@ export class MultiplayerSession {
         ...(value.opponent && typeof value.opponent === "object" ? { opponent: value.opponent as NonNullable<CopperSyncResult["opponent"]> } : {}),
       };
       this.copperSyncListeners.forEach((listener) => listener(result));
+    });
+    room.onMessage("copper:ready-state", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.sessionId !== "string" || typeof value.ready !== "boolean") return;
+      const state: CopperReadyState = { sessionId: value.sessionId, ready: value.ready };
+      this.copperReadyListeners.forEach((listener) => listener(state));
     });
     room.onLeave((code, reason) => {
       if (this.room !== room) return;

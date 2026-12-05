@@ -159,6 +159,7 @@ export class FoundationScene extends Phaser.Scene {
   private storyChapter!: StoryChapter;
   private profile: CharacterProfile | null = null;
   private storyUnsubscribe: (() => void) | null = null;
+  private readonly copperUnsubscribers: (() => void)[] = [];
   private returningRoadRevealed = false;
   private environmentMotion!: ReturnType<typeof createMossvaleWorld>["motion"];
   private readonly gameAudio = new GameAudioController();
@@ -401,13 +402,16 @@ export class FoundationScene extends Phaser.Scene {
         this.copperLadle?.handleDisconnect();
       },
     );
-    this.multiplayer.subscribeCopperMatch((m) => this.copperLadle?.applyMatchState(m));
-    this.multiplayer.subscribeCopperOrder((o) => this.copperLadle?.applyOrder(o));
-    this.multiplayer.subscribeCopperProgress((p) => this.copperLadle?.applyProgress(p));
-    this.multiplayer.subscribeCopperOpponent((o) => this.copperLadle?.applyOpponent(o));
-    this.multiplayer.subscribeCopperResults((r) => this.copperLadle?.applyResults(r));
-    this.multiplayer.subscribeCopperAborted((a) => this.copperLadle?.applyAborted(a));
-    this.multiplayer.subscribeCopperSync((s) => this.copperLadle?.applySync(s));
+    this.copperUnsubscribers.push(
+      this.multiplayer.subscribeCopperMatch((m) => this.copperLadle?.applyMatchState(m)),
+      this.multiplayer.subscribeCopperOrder((o) => this.copperLadle?.applyOrder(o)),
+      this.multiplayer.subscribeCopperProgress((p) => this.copperLadle?.applyProgress(p)),
+      this.multiplayer.subscribeCopperOpponent((o) => this.copperLadle?.applyOpponent(o)),
+      this.multiplayer.subscribeCopperResults((r) => this.copperLadle?.applyResults(r)),
+      this.multiplayer.subscribeCopperAborted((a) => this.copperLadle?.applyAborted(a)),
+      this.multiplayer.subscribeCopperSync((s) => this.copperLadle?.applySync(s)),
+      this.multiplayer.subscribeCopperReady((s) => this.copperLadle?.applyReadyState(s)),
+    );
     this.multiplayerPanel = new MultiplayerPanel(host, this.profile, {
       create: (name, appearanceId) => this.multiplayer.create(name, appearanceId, this.multiplayerJoinOptions()),
       join: (roomId, name, appearanceId) => this.multiplayer.join(roomId, name, appearanceId, this.multiplayerJoinOptions()),
@@ -2317,6 +2321,8 @@ export class FoundationScene extends Phaser.Scene {
     this.hud?.closeChestStorage(false);
     this.cancelChestPlacement();
     this.copperLadle?.close();
+    this.copperUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.copperUnsubscribers.length = 0;
     this.multiplayer?.dispose();
     this.multiplayerPanel?.destroy();
     this.remotePlayers.forEach((remote) => {

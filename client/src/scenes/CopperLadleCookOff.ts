@@ -9,6 +9,7 @@ import {
   type CopperOpponentProgress,
   type CopperOrderMessage,
   type CopperProgressMessage,
+  type CopperReadyState,
   type CopperSyncResult,
 } from "../../../shared/src/multiplayer.js";
 import {
@@ -188,10 +189,15 @@ export class CopperLadleCookOff {
     if (!this.active) return;
     this.keyboard.off("keydown", this.keyHandler);
     this.setEscapeHandler(null);
-    if (this.competitive && this.bridge !== null) this.bridge.ready(false);
+    // During a live competitive match, closing the interface only detaches the
+    // UI: the server keeps the match and station so it can be restored via
+    // copper:sync on reopen. Otherwise (solo, waiting, or finished) release the
+    // station so ownership is not leaked.
+    const keepMatch = this.competitive && (this.phase === "countdown" || this.phase === "playing");
+    if (this.competitive && this.bridge !== null && !keepMatch) this.bridge.ready(false);
     this.active = false;
     this.running = false;
-    this.releaseStation();
+    if (!keepMatch) this.releaseStation();
     this.sequence?.destroy(true);
     this.hudPanel?.destroy(true);
     this.recipePlate?.destroy(true);
@@ -691,6 +697,7 @@ export class CopperLadleCookOff {
   }
 
   applyMatchState(message: CopperMatchStateMessage): void {
+    if (!this.active || !this.competitive) return;
     if (this.matchId !== 0 && message.matchId !== this.matchId) return;
     this.matchId = message.matchId;
     this.phase = message.phase;
@@ -711,6 +718,7 @@ export class CopperLadleCookOff {
   }
 
   applyOrder(message: CopperOrderMessage): void {
+    if (!this.active || !this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.orderIndex = message.orderIndex;
     this.orderEndsAt = message.orderEndsAt;
@@ -732,6 +740,7 @@ export class CopperLadleCookOff {
   }
 
   applyProgress(message: CopperProgressMessage): void {
+    if (!this.active || !this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.ownScore = message.score;
     this.ownCombo = message.combo;
@@ -770,6 +779,7 @@ export class CopperLadleCookOff {
   }
 
   applyOpponent(message: CopperOpponentProgress): void {
+    if (!this.active || !this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.oppScore = message.score;
     this.oppCombo = message.combo;
@@ -782,6 +792,7 @@ export class CopperLadleCookOff {
   }
 
   applyResults(message: CopperMatchResults): void {
+    if (!this.active || !this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.results = message;
     this.running = false;
@@ -801,6 +812,7 @@ export class CopperLadleCookOff {
   }
 
   applyAborted(message: CopperMatchAborted): void {
+    if (!this.competitive) return;
     if (message.matchId !== this.matchId) return;
     this.running = false;
     this.phase = "waiting";
@@ -815,11 +827,18 @@ export class CopperLadleCookOff {
   }
 
   applySync(result: CopperSyncResult): void {
-    if (!result.active) return;
+    if (!this.active || !this.competitive || !result.active) return;
     if (result.match !== undefined) this.applyMatchState(result.match);
     if (result.order !== undefined) this.applyOrder(result.order);
     if (result.progress !== undefined) this.applyProgress(result.progress);
     if (result.opponent !== undefined) this.applyOpponent(result.opponent);
+  }
+
+  applyReadyState(state: CopperReadyState): void {
+    if (!this.active || !this.competitive) return;
+    if (state.sessionId === this.bridge?.ownSessionId) return;
+    this.readyOpp = state.ready;
+    this.updateReadyUI();
   }
 
   handleDisconnect(): void {

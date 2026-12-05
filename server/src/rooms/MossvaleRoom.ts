@@ -497,9 +497,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
       if (values.ready === false) {
         this.readySessions.delete(client.sessionId);
+        this.broadcast("copper:ready-state", { sessionId: client.sessionId, ready: false });
         return;
       }
       this.markReady(client.sessionId);
+      this.broadcast("copper:ready-state", { sessionId: client.sessionId, ready: true });
     });
 
     this.onMessage("copper:rematch", (client) => {

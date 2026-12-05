@@ -197,6 +197,13 @@ export interface CopperMatchResults {
 
 export type CopperMatchAbortReason = "opponent_left" | "station_released" | "disconnect";
 
+// Broadcast whenever a player toggles READY, so the other player sees an
+// accurate readiness state before the match forms.
+export interface CopperReadyState {
+  readonly sessionId: string;
+  readonly ready: boolean;
+}
+
 export interface CopperMatchAborted {
   readonly matchId: number;
   readonly reason: CopperMatchAbortReason;

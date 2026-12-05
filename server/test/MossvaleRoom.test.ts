@@ -83,6 +83,90 @@ test("Mossvale rooms sync validated movement, cap at four, and clean up leavers"
   }
 });
 
+test("competitive cook-off broadcasts ready state and restores the match on sync", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "moss-green" });
+    rooms.push(host);
+    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "copper-red" });
+    rooms.push(guest);
+
+    await waitFor(() => host.state.players.size === 2 && guest.state.players.size === 2);
+    // The Copper Ladle deck is walled on the west (x≈1188); enter from the south
+    // gap (y≈536, x 1326–1634) via a waypoint, then approach the station.
+    await moveVia(host, host.sessionId, [
+      { x: 1360, y: 650 },
+      { x: 1360, y: 500 },
+      { x: 1290, y: 500 },
+      { x: 1290, y: 382 },
+      COPPER_LADLE_STATION_APPROACHES[0],
+    ]);
+    await moveVia(guest, guest.sessionId, [
+      { x: 1600, y: 650 },
+      { x: 1600, y: 500 },
+      { x: 1500, y: 500 },
+      { x: 1500, y: 382 },
+      COPPER_LADLE_STATION_APPROACHES[1],
+    ]);
+    assert.equal(await claimStation(host, 0, 0), true);
+    assert.equal(await claimStation(guest, 1, 1), true);
+    await waitFor(() =>
+      host.state.players.get(host.sessionId)?.copperStation === 0 &&
+      host.state.players.get(guest.sessionId)?.copperStation === 1);
+
+    const readyState = new Promise<{ sessionId: string; ready: boolean }>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Ready-state broadcast timed out.")), 1_500);
+      guest.onMessage("copper:ready-state", (payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const value = payload as Record<string, unknown>;
+        if (value.sessionId !== host.sessionId) return;
+        clearTimeout(timeout);
+        resolve({ sessionId: value.sessionId as string, ready: value.ready as boolean });
+      });
+    });
+
+    const hostMatch = waitForMessage<{ matchId: number; phase: string }>(host, "copper:match");
+    const guestMatch = waitForMessage<{ matchId: number; phase: string }>(guest, "copper:match");
+
+    host.send("copper:ready", { ready: true });
+    const state = await readyState;
+    assert.equal(state.ready, true);
+
+    guest.send("copper:ready", { ready: true });
+    const [hostState, guestState] = await Promise.all([hostMatch, guestMatch]);
+    assert.equal(hostState.phase, "countdown");
+    assert.equal(guestState.phase, "countdown");
+    assert.equal(hostState.matchId, guestState.matchId);
+
+    // Reopening the interface re-requests sync; the server still owns the match.
+    const syncResult = new Promise<{ active: boolean; matchId?: number }>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("Sync result timed out.")), 1_500);
+      host.onMessage("copper:sync-result", (payload: unknown) => {
+        if (typeof payload !== "object" || payload === null) return;
+        const value = payload as Record<string, unknown>;
+        clearTimeout(timeout);
+        const match = (value.match ?? undefined) as { matchId?: number } | undefined;
+        resolve({ active: value.active === true, matchId: match?.matchId });
+      });
+    });
+    host.send("copper:sync");
+    const synced = await syncResult;
+    assert.equal(synced.active, true);
+    assert.equal(synced.matchId, hostState.matchId);
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
 function waitFor(assertion: () => boolean, timeoutMs = 1500): Promise<void> {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -126,5 +210,45 @@ async function moveToStation(
   await new Promise((resolve) => setTimeout(resolve, 70));
   const player = room.state.players.get(sessionId);
   assert.ok(player !== undefined);
-  assert.ok(Math.hypot(player.x - target.x, player.y - target.y) <= 88);
+  const remaining = Math.hypot(player.x - target.x, player.y - target.y);
+  assert.ok(remaining <= 88, `station approach not reached: remaining=${remaining.toFixed(1)} at (${player.x.toFixed(1)}, ${player.y.toFixed(1)}) target (${target.x}, ${target.y})`);
+}
+
+async function moveVia(
+  room: Awaited<ReturnType<Client["create"]>>,
+  sessionId: string,
+  waypoints: readonly { readonly x: number; readonly y: number }[],
+): Promise<void> {
+  for (const waypoint of waypoints) await moveToStation(room, sessionId, waypoint);
+}
+
+function claimStation(
+  room: Awaited<ReturnType<Client["create"]>>,
+  requestId: number,
+  stationId: number,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Station claim timed out.")), 1_000);
+    room.onMessage("copper:claim-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      if ((payload as Record<string, unknown>).requestId !== requestId) return;
+      clearTimeout(timeout);
+      resolve((payload as Record<string, unknown>).accepted === true);
+    });
+    room.send("copper:claim", { stationId, requestId });
+  });
+}
+
+function waitForMessage<T>(
+  room: Awaited<ReturnType<Client["create"]>>,
+  type: string,
+  timeoutMs = 1_500,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${type}.`)), timeoutMs);
+    room.onMessage(type, (payload: unknown) => {
+      clearTimeout(timeout);
+      resolve(payload as T);
+    });
+  });
 }
