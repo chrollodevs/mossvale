@@ -273,11 +273,21 @@ export class MultiplayerSession {
 
   private publishPlayers(state: MossvaleRoomSnapshot): void {
     const players: ConnectedPlayer[] = [];
-    const playersMap = state.players as Map<string, NetworkPlayerSnapshot> | Record<string, NetworkPlayerSnapshot>;
-    if (playersMap instanceof Map) {
-      playersMap.forEach((player, sessionId) => players.push({ sessionId, state: player }));
+    type PlayerCollection =
+      | { readonly forEach: (callback: (player: NetworkPlayerSnapshot, sessionId: string) => void) => void }
+      | Record<string, NetworkPlayerSnapshot>;
+    const playersMap = state.players as unknown as PlayerCollection;
+    if (typeof (playersMap as { forEach?: unknown }).forEach === "function") {
+      // Colyseus decodes room state into a MapSchema whose entries live in an
+      // internal, non-enumerable map, so Object.entries() yields internal
+      // fields ($items, journal, …) instead of players. Both MapSchema and a
+      // native Map expose forEach((value, key) => …), so prefer it whenever it
+      // is available and only fall back to Object.entries for plain objects.
+      (playersMap as { forEach: (callback: (player: NetworkPlayerSnapshot, sessionId: string) => void) => void })
+        .forEach((player, sessionId) => players.push({ sessionId, state: player }));
     } else if (playersMap && typeof playersMap === "object") {
-      Object.entries(playersMap).forEach(([sessionId, player]) => players.push({ sessionId, state: player }));
+      Object.entries(playersMap as Record<string, NetworkPlayerSnapshot>)
+        .forEach(([sessionId, player]) => players.push({ sessionId, state: player }));
     }
     this.players = players;
     this.onPlayersChanged(players, this.ownSessionId ?? "");
