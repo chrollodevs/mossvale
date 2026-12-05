@@ -69,7 +69,7 @@ test("audio settings clamp invalid volumes and recover from corrupt JSON", () =>
 
 test("soundtrack library includes distinct regional and combat tracks", () => {
   const tracks = createMossvaleTracks("/");
-  assert.equal(tracks.length, 9);
+  assert.equal(tracks.length, 11);
   const sources = new Set(tracks.map((t) => t.src));
   assert.equal(sources.size, tracks.length);
 
@@ -95,6 +95,13 @@ test("soundtrack library includes distinct regional and combat tracks", () => {
   assert.equal(lowharbor?.src, "/audio/music/lowharbor-theme.mp3");
   assert.deepEqual(lowharbor?.zones, ["lowharbor"]);
   assert.equal(lowharbor?.loop, true);
+  const galeBuildup = tracks.find((t) => t.id === "gale-buildup");
+  const galeBattle = tracks.find((t) => t.id === "gale-battle");
+  assert.equal(galeBuildup?.src, "/audio/music/gale-buildup.mp3");
+  assert.deepEqual(galeBuildup?.zones, ["gale-buildup"]);
+  assert.equal(galeBattle?.src, "/audio/music/gale-battle.mp3");
+  assert.deepEqual(galeBattle?.zones, ["gale-battle"]);
+  assert.equal(galeBattle?.loop, true);
 });
 
 test("character and boss vocalizations resolve to public sfx asset paths", async () => {

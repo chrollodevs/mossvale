@@ -28,6 +28,7 @@ export class CombatController {
   private combatEngagedUntil = 0;
   private readonly particles: PixelParticleSystem;
   private readonly abilityReadyAt = new Map<ReturnType<typeof getWeaponDefinition>["id"], number>();
+  private readonly rewardedRemoteEnemies = new Set<string>();
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -41,6 +42,8 @@ export class CombatController {
     private readonly onEnemyDefeated?: (enemy: EnemyEntity) => void,
     private readonly claimCurrencyReward?: (enemy: EnemyEntity) => number,
     private readonly onPlayerAttack?: (ability: boolean) => void,
+    private readonly onEnemyAttackIntent?: (enemyId: string, ability: boolean) => void,
+    private readonly onHealIntent?: (amount: number) => void,
   ) {
     this.particles = PixelParticleSystem.for(scene);
     const keyboard = scene.input.keyboard;
@@ -150,6 +153,14 @@ export class CombatController {
     }
 
     const itemDef = getItemDefinition(usedItem);
+    if (this.onHealIntent !== undefined) {
+      // Multiplayer: healing is server-authoritative; request it and let the
+      // authoritative snapshot update HP (never locally overwrite damage).
+      this.onHealIntent(itemDef.healAmount ?? 45);
+      this.gameAudio.playUiConfirm();
+      this.spawnFloatingText(this.player.x, this.player.y - 38, `+${itemDef.healAmount ?? 45}`, "#9be3a0");
+      return;
+    }
     const healed = this.combatState.heal(itemDef.healAmount ?? 45);
     this.gameAudio.playUiConfirm();
     this.spawnFloatingText(this.player.x, this.player.y - 38, `+${healed}`, "#9be3a0");
@@ -228,6 +239,11 @@ export class CombatController {
         if (weapon.impactRadius !== undefined) {
           this.spawnHeavyImpact(enemy.x, enemy.y + 4, weapon.impactRadius, weapon.swingColor);
         }
+        if (this.onEnemyAttackIntent !== undefined) {
+          this.onEnemyAttackIntent(enemy.spawn.id, false);
+          this.awardWeaponMastery(weapon.id, 1);
+          continue;
+        }
         enemy.receiveHit(
           weapon.damage,
           this.player,
@@ -293,6 +309,11 @@ export class CombatController {
         this.gameAudio.playMeleeHit(weapon.attackStyle, this.enemySoundMaterial(enemy));
         this.spawnFloatingText(enemy.x, enemy.y - 38, `-${damage}`, "#f7e09c");
         this.spawnPixelBurst(enemy.x, enemy.y - 18, weapon.swingColor, 11, 20);
+        if (this.onEnemyAttackIntent !== undefined) {
+          this.onEnemyAttackIntent(enemy.spawn.id, true);
+          this.awardWeaponMastery(weapon.id, 2);
+          continue;
+        }
         enemy.receiveHit(
           damage,
           this.player,
@@ -387,6 +408,32 @@ export class CombatController {
     if (this.combatState.currentHp <= 0) {
       this.onPlayerDefeated();
     }
+  }
+
+  // Multiplayer: the server already applied damage and decided death. Grant
+  // rewards exactly once per shared enemy id, and never locally reduce HP.
+  handleRemoteEnemyDefeated(enemy: EnemyEntity): void {
+    if (this.rewardedRemoteEnemies.has(enemy.spawn.id)) return;
+    this.rewardedRemoteEnemies.add(enemy.spawn.id);
+    this.handleEnemyDefeated(enemy);
+  }
+
+  showHitFeedback(damage: number, x: number, y: number): void {
+    this.spawnFloatingText(x, y - 36, `-${damage}`, "#f7e09c");
+    this.gameAudio.playMeleeHit("slice", "flesh");
+  }
+
+  applyEnemyHitFeedback(damage: number, from: { readonly x: number; readonly y: number }): void {
+    const time = this.scene.time.now;
+    this.gameAudio.playPlayerHit();
+    this.player.playAction("hit", time);
+    this.spawnFloatingText(this.player.x, this.player.y - 40, `-${damage}`, "#f07c67");
+    const impactDirection = Phaser.Math.Angle.Between(from.x, from.y, this.player.x, this.player.y);
+    this.spawnPixelBurst(this.player.x, this.player.y - 20, 0xf07c67, 8, 18, impactDirection);
+    const kb = computeKnockbackVelocity(from, this.player, 185);
+    this.player.setVelocity(kb.x, kb.y);
+    this.playerKnockbackUntil = time + 180;
+    this.scene.cameras.main.shake(110, 0.004);
   }
 
   private handleEnemyDefeated(enemy: EnemyEntity): void {

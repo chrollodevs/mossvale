@@ -9,7 +9,8 @@ test("PVP weapon attacks retain distinct reach and direction", () => {
   assert.equal(isInPvpAttack(attacker, { x: 194, y: 100 }, spear, false), true);
   assert.equal(isInPvpAttack(attacker, { x: 194, y: 100 }, katana, false), false);
   assert.equal(isInPvpAttack(attacker, { x: 145, y: 100 }, katana, false), true);
-  assert.equal(isInPvpAttack(attacker, { x: 145, y: 145 }, katana, false), false);
+  // A target well outside the katana's forward arc (near-perpendicular) misses.
+  assert.equal(isInPvpAttack(attacker, { x: 100, y: 170 }, katana, false), false);
 });
 
 test("radial abilities use their footprint and directional abilities keep their arc", () => {

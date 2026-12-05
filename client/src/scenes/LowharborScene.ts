@@ -21,7 +21,23 @@ import { registerItemIcons } from "../ui/ItemIconRegistry";
 import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
 import type { PvpImpactEvent } from "../../../shared/src/multiplayer.js";
+import type {
+  EnemyAttackMessage,
+  EnemyHitMessage,
+  EnemySnapshotMessage,
+} from "../../../shared/src/enemies.js";
 import { getRegionObstacles, isSegmentBlocked, PLAYER_BODY, lowharborWaterObstacles } from "../../../shared/src/worldCollision.js";
+import { WeatherOverlay } from "../world/WeatherOverlay";
+import { GALE_ENCOUNTER_SPAWNS } from "../../../shared/src/enemies.js";
+import type { EnvironmentSnapshot } from "../systems/WorldEnvironmentSystem";
+import type {
+  GaleBattleBeginMessage,
+  GaleCinematicBeginMessage,
+  GaleEncounterAbortedMessage,
+  GaleEncounterStateMessage,
+  GaleSyncResultMessage,
+  GaleVictoryMessage,
+} from "../../../shared/src/encounter.js";
 import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
 import { WEAPON_DEFINITIONS, type WeaponId } from "../systems/WeaponDefinitions";
 
@@ -92,6 +108,10 @@ export class LowharborScene extends Phaser.Scene {
   private waterFrameElapsed = 0;
   private waterFrame = 0;
   private enemies: EnemyEntity[] = [];
+  private readonly enemyUnsubscribers: (() => void)[] = [];
+  private readonly remoteEnemyRegions = new Map<string, string>();
+  private remoteEnemiesInitialized = false;
+  private lastUnlockKey = "";
   private readonly ambientCrabs: { sprite: Phaser.GameObjects.Image; home: Phaser.Math.Vector2; target: Phaser.Math.Vector2; retreating: boolean; waitUntil: number }[] = [];
   private readonly targets: InteractionTarget[] = [];
   private transitioning = false;
@@ -106,6 +126,26 @@ export class LowharborScene extends Phaser.Scene {
   }>();
   private unsubscribeNetworkPlayers: (() => void) | null = null;
   private unsubscribePvpImpacts: (() => void) | null = null;
+
+  // --- Replayable Gale Keeper finale state ---------------------------------
+  private galeActive = false;
+  private galePhase: "idle" | "cinematic" | "battle" | "victory" | "resetting" = "idle";
+  private galeEncounterId = 0;
+  private galeReady = false;
+  private readonly galeUnsubscribers: (() => void)[] = [];
+  private storm: WeatherOverlay | null = null;
+  private stormElapsed = 0;
+  private nextThunderAt = 0;
+  private cinematic: {
+    readonly container: Phaser.GameObjects.Container;
+    readonly text: Phaser.GameObjects.Text;
+    readonly skip: Phaser.GameObjects.Text;
+    readonly full: string;
+  } | null = null;
+  private cinematicVoiceDone = false;
+  private cinematicShownChars = 0;
+  private galeSkipKey: Phaser.Input.Keyboard.Key | null = null;
+  private galeConfirmKey: Phaser.Input.Keyboard.Key | null = null;
 
   constructor() { super(LowharborScene.KEY); }
 
@@ -160,6 +200,11 @@ export class LowharborScene extends Phaser.Scene {
     camera.setRoundPixels(true);
     camera.fadeIn(240, 30, 48, 53);
     this.movement = new PlayerMovement(this, this.player);
+    const keyboard = this.input.keyboard;
+    if (keyboard !== null) {
+      this.galeSkipKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC, false);
+      this.galeConfirmKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE, false);
+    }
     this.footstepEffects = new FootstepEffects(this);
 
     this.residents = [
@@ -192,6 +237,13 @@ export class LowharborScene extends Phaser.Scene {
       (enemy) => this.onEnemyDefeated(enemy),
       (enemy) => this.claimReward(enemy),
       (ability) => this.launchData.multiplayer.requestPvpAttack(ability),
+      (enemyId, ability) => this.launchData.multiplayer.sendEnemyAttack(enemyId, ability),
+      (amount) => this.launchData.multiplayer.sendHeal(amount),
+    );
+    this.enemyUnsubscribers.push(
+      this.launchData.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
+      this.launchData.multiplayer.subscribeEnemyHit((hit) => this.applyEnemyHit(hit)),
+      this.launchData.multiplayer.subscribeEnemyAttack((attack) => this.applyEnemyAttack(attack)),
     );
     this.unsubscribeNetworkPlayers = this.launchData.multiplayer.subscribePlayers(
       (players, ownSessionId) => this.syncNetworkPlayers(players, ownSessionId),
@@ -199,6 +251,15 @@ export class LowharborScene extends Phaser.Scene {
     this.unsubscribePvpImpacts = this.launchData.multiplayer.subscribePvpImpacts(
       (event) => this.showPvpImpact(event),
     );
+    this.galeUnsubscribers.push(
+      this.launchData.multiplayer.subscribeGaleCinematic((message) => this.beginGaleCinematic(message)),
+      this.launchData.multiplayer.subscribeGaleState((state) => this.applyGaleState(state)),
+      this.launchData.multiplayer.subscribeGaleBattle((message) => this.beginGaleBattle(message)),
+      this.launchData.multiplayer.subscribeGaleVictory((message) => this.showGaleVictory(message)),
+      this.launchData.multiplayer.subscribeGaleAborted((message) => this.endGaleEncounter(message)),
+      this.launchData.multiplayer.subscribeGaleSync((message) => this.applyGaleSync(message)),
+    );
+    this.launchData.multiplayer.requestGaleSync();
     this.ensureEncounterEnemies();
     this.createInteractions();
     this.addReturnBusTarget();
@@ -221,7 +282,15 @@ export class LowharborScene extends Phaser.Scene {
     this.nameplate.update();
     this.residents.forEach((resident) => resident.nameplate.update());
     if (this.transitioning) return;
-    const enabled = !this.launchData.hud.isInputCaptured && !this.networkDead && this.launchData.combatState.currentHp > 0;
+    if (this.galeActive && this.galePhase === "cinematic") {
+      const confirmJust = this.galeConfirmKey !== null ? Phaser.Input.Keyboard.JustDown(this.galeConfirmKey) : false;
+      const skipJust = this.galeSkipKey !== null ? Phaser.Input.Keyboard.JustDown(this.galeSkipKey) : false;
+      if (this.launchData.multiplayer.isConnected ? skipJust : confirmJust) {
+        this.handleGaleCinematicInput();
+      }
+    }
+    const galeBlocksInput = this.galeActive && this.galePhase !== "battle";
+    const enabled = !this.launchData.hud.isInputCaptured && !this.networkDead && this.launchData.combatState.currentHp > 0 && !galeBlocksInput;
     this.movement.setEnabled(enabled);
     this.interactions.setEnabled(enabled);
     this.combat.setEnabled(enabled);
@@ -263,8 +332,13 @@ export class LowharborScene extends Phaser.Scene {
     this.footstepEffects.update(_delta, this.player.x, this.player.y, this.movement.isMoving, this.movement.isSprinting, surface);
     this.combat.update(time);
     this.ensureEncounterEnemies();
-    const encounterZone = this.combat.activeEncounterZone;
-    this.launchData.soundtrack.setCombatEncounter(encounterZone !== null, encounterZone ?? "combat");
+    // The finale owns the soundtrack and weather; ordinary combat music must not
+    // override feelmywrath or the restored peaceful theme during the encounter.
+    if (!this.galeActive) {
+      const encounterZone = this.combat.activeEncounterZone;
+      this.launchData.soundtrack.setCombatEncounter(encounterZone !== null, encounterZone ?? "combat");
+    }
+    this.updateGaleStorm(_delta);
     this.updateAmbientCrabs(time);
     this.updateQuestObjectVisibility();
     this.lighthouseBeam.setRotation(this.lighthouseBeam.rotation + _delta * 0.00011);
@@ -285,6 +359,17 @@ export class LowharborScene extends Phaser.Scene {
     }
     if (story.hasEvent("opened-stormspire")) {
       spawns.push({ id: "lowharbor-saltwind-bat", kind: "cave_bat", x: 825, y: 545 });
+    }
+    if (this.launchData.multiplayer.isConnected) {
+      // Multiplayer: enemies are server-authoritative and story-gated. Report the
+      // currently-unlocked spawn ids once; the server spawns and shares them.
+      const ids = spawns.map((spawn) => spawn.id);
+      const key = ids.join(",");
+      if (key !== this.lastUnlockKey) {
+        this.lastUnlockKey = key;
+        this.launchData.multiplayer.sendEnemyUnlock(ids);
+      }
+      return;
     }
     for (const spawn of spawns) {
       if (this.enemies.some((enemy) => enemy.spawn.id === spawn.id)) continue;
@@ -414,6 +499,19 @@ export class LowharborScene extends Phaser.Scene {
       ], () => this.record("returned-mallow-compass"));
     }, () => story.hasEvent("found-mallow-compass") && !story.hasEvent("returned-mallow-compass"));
     target(LOWHARBOR_BUS_STOP.x + 42, LOWHARBOR_BUS_STOP.y, "Board the Public Bus to Mossvale", () => this.leave());
+    // Replayable Gale Keeper finale: a storm-worn standing stone on the beach
+    // beside Stormspire, usable after the original story completion.
+    target(1175, 985, "Touch the storm-worn stone (Gale Keeper)", () => this.startGaleFromPortal(),
+      () => story.hasEvent("rang-dawn-chime") && !this.galeActive);
+  }
+
+  private startGaleFromPortal(): void {
+    if (this.galeActive) return;
+    if (this.launchData.multiplayer.isConnected) {
+      this.launchData.multiplayer.startGaleEncounter();
+    } else {
+      this.beginGaleCinematic({ encounterId: 0, serverTime: Date.now() });
+    }
   }
 
   private talkToMara(): void {
@@ -482,13 +580,87 @@ export class LowharborScene extends Phaser.Scene {
     }
   }
 
+  private applyEnemySnapshot(snapshot: EnemySnapshotMessage): void {
+    if (snapshot.region !== "lowharbor") return;
+    if (!this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) enemy.dispose();
+      this.enemies.length = 0;
+      this.remoteEnemyRegions.clear();
+      this.remoteEnemiesInitialized = true;
+    }
+    const seen = new Set<string>();
+    for (const state of snapshot.enemies) {
+      seen.add(state.id);
+      this.remoteEnemyRegions.set(state.id, state.region);
+      let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy === undefined) {
+        const isKeeper = state.id === "lowharbor-gale-keeper";
+        const isBat = state.id === "lowharbor-saltwind-bat";
+        enemy = new EnemyEntity(
+          this,
+          { id: state.id, kind: state.kind, x: state.x, y: state.y },
+          false,
+          (cue, style) => this.launchData.gameAudio.playEnemyCue(cue, style),
+          isKeeper ? "The Gale Keeper" : isBat ? "Saltwind Bat" : undefined,
+          isKeeper ? 1.55 : 1,
+          isKeeper ? 0.9 : undefined,
+          true,
+        );
+        this.enemies.push(enemy);
+        this.physics.add.collider(enemy, this.blockers);
+      }
+      enemy.applyRemoteState(state.x, state.y, state.hp, state.alive, state.engaged, state.phase, state.pattern);
+    }
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (this.remoteEnemyRegions.has(enemy.spawn.id) && !seen.has(enemy.spawn.id)) {
+        enemy.dispose();
+        this.remoteEnemyRegions.delete(enemy.spawn.id);
+        this.enemies.splice(i, 1);
+      }
+    }
+  }
+
+  private applyEnemyHit(hit: EnemyHitMessage): void {
+    const enemy = this.enemies.find((candidate) => candidate.spawn.id === hit.id);
+    if (enemy === undefined) return;
+    enemy.playRemoteHitFeedback();
+    this.combat.showHitFeedback(hit.damage, enemy.x, enemy.y);
+    if (hit.killed) this.combat.handleRemoteEnemyDefeated(enemy);
+  }
+
+  private applyEnemyAttack(attack: EnemyAttackMessage): void {
+    if (attack.targetId !== this.launchData.multiplayer.sessionId) return;
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+  }
+
   private onEnemyDefeated(enemy: EnemyEntity): void {
     if (enemy.spawn.id === "lowharbor-breakwater-guardian") this.record("defeated-breakwater-guardian");
     if (enemy.spawn.id === "lowharbor-glasshouse-guardian") this.record("defeated-glasshouse-guardian");
     if (enemy.spawn.id === "lowharbor-gale-keeper") this.record("defeated-gale-keeper");
+    // Solo finale victory: the replay boss death ends the encounter locally.
+    if (enemy.spawn.id === "gale-keeper-replay" && this.galeActive && !this.launchData.multiplayer.isConnected) {
+      this.showGaleVictory({ encounterId: 0, rewardCoins: 0 });
+      this.time.delayedCall(6_000, () => {
+        this.despawnSoloGaleEncounter();
+        this.endGaleEncounter({ encounterId: 0, reason: "reset" });
+      });
+    }
+  }
+
+  private despawnSoloGaleEncounter(): void {
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (GALE_ENCOUNTER_SPAWNS.some((spawn) => spawn.id === enemy.spawn.id)) {
+        enemy.dispose();
+        this.enemies.splice(i, 1);
+      }
+    }
   }
 
   private claimReward(enemy: EnemyEntity): number {
+    // The replayable finale grants no repeatable coins.
+    if (GALE_ENCOUNTER_SPAWNS.some((spawn) => spawn.id === enemy.spawn.id)) return 0;
     const rewardId = `lowharbor:${enemy.spawn.id}`;
     const paid = this.launchData.wallet.claimReward(rewardId, enemy.archetype.rewardCoins);
     return paid ? enemy.archetype.rewardCoins : 0;
@@ -1182,11 +1354,246 @@ export class LowharborScene extends Phaser.Scene {
     if (event.killed && remote !== undefined) remote.sprite.setAlpha(0.25);
   }
 
+  // --- Replayable Gale Keeper finale presentation ----------------------------
+
+  private applyGaleSync(message: GaleSyncResultMessage): void {
+    if (!message.active || message.state === undefined) return;
+    const state = message.state;
+    this.galeEncounterId = state.encounterId;
+    if (state.phase === "cinematic" && !this.galeActive) {
+      this.beginGaleCinematic({ encounterId: state.encounterId, serverTime: state.serverTime });
+      return;
+    }
+    this.galeActive = true;
+    this.galePhase = state.phase;
+    if (state.phase === "battle" && this.storm === null) this.startGaleStorm();
+  }
+
+  private applyGaleState(state: GaleEncounterStateMessage): void {
+    this.galeEncounterId = state.encounterId;
+    this.galePhase = state.phase;
+  }
+
+  private beginGaleCinematic(message: GaleCinematicBeginMessage): void {
+    if (this.galeActive && this.galePhase === "battle") return;
+    this.galeActive = true;
+    this.galePhase = "cinematic";
+    this.galeEncounterId = message.encounterId;
+    this.galeReady = false;
+    this.cinematicVoiceDone = false;
+    this.cinematicShownChars = 0;
+    this.launchData.soundtrack.setCombatEncounter(true, "gale-buildup");
+    const full = "You awaken me? After eons of slumber, your insignificant presence dares to disturb my peace. Do you comprehend the magnitude of your insolence? I have seen civilizations rise and fall, stars ignite and fade. Your fleeting existence is but a whisper in the winds of time. Tremble, mortal, for the ancient darkness stirs once more.";
+    this.showGaleCinematicOverlay(full);
+    this.launchData.gameAudio.playCharacterVoice(
+      "boss",
+      () => this.onGaleVoiceEnded(),
+      (currentTime, duration) => {
+        if (duration <= 0 || this.cinematic === null) return;
+        const target = Math.min(full.length, Math.floor(full.length * (currentTime / duration)));
+        this.revealGaleText(target);
+      },
+    );
+    // Failsafe: never trap the player if the recording cannot load or play.
+    this.time.delayedCall(60_000, () => {
+      if (this.galeActive && this.galePhase === "cinematic" && !this.galeReady) this.finishGaleCinematic("audio_failed");
+    });
+  }
+
+  private showGaleCinematicOverlay(full: string): void {
+    this.destroyGaleCinematic();
+    const camera = this.cameras.main;
+    const cx = camera.width / 2;
+    const cy = camera.height / 2;
+    const shade = this.add.rectangle(0, 0, camera.width, camera.height, 0x10241c, 0.72).setOrigin(0).setScrollFactor(0).setDepth(9500);
+    const portrait = this.textures.exists("necromancer-sheet")
+      ? this.add.image(cx, cy - 120, "necromancer-sheet", 0).setScrollFactor(0).setDepth(9501).setScale(1.4)
+      : this.add.text(cx, cy - 120, "THE GALE KEEPER", {
+        fontFamily: "Georgia, serif", fontSize: "20px", color: "#9fe0d0",
+        stroke: "#10241c", strokeThickness: 4,
+      }).setOrigin(0.5).setScrollFactor(0).setDepth(9501);
+    const panel = this.add.rectangle(cx, cy + 90, camera.width - 80, 190, 0x1d3a2c, 0.92).setStrokeStyle(3, 0x8fbf7a, 0.9).setScrollFactor(0).setDepth(9501);
+    const text = this.add.text(cx, cy + 30, "", {
+      fontFamily: "Georgia, serif", fontSize: "15px", color: "#e8f3d6",
+      align: "center", wordWrap: { width: camera.width - 140 }, lineSpacing: 6,
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(9502);
+    const multiplayer = this.launchData.multiplayer.isConnected;
+    const skip = this.add.text(camera.width - 40, camera.height - 30, multiplayer ? "Esc — skip" : "", {
+      fontFamily: "Georgia, serif", fontSize: "12px", color: "#cfe6b8",
+    }).setOrigin(1, 1).setScrollFactor(0).setDepth(9502).setVisible(multiplayer);
+    this.cinematic = { container: this.add.container(0, 0, [shade, portrait, panel, text, skip]).setDepth(9500), text, skip, full };
+    if (!multiplayer) {
+      // Solo: no skip until the voice finishes.
+      skip.setVisible(false);
+    }
+  }
+
+  private revealGaleText(count: number): void {
+    if (this.cinematic === null) return;
+    if (count <= this.cinematicShownChars) return;
+    this.cinematicShownChars = Math.min(this.cinematic.full.length, count);
+    this.cinematic.text.setText(this.cinematic.full.slice(0, this.cinematicShownChars));
+  }
+
+  private onGaleVoiceEnded(): void {
+    this.cinematicVoiceDone = true;
+    if (this.cinematic !== null) this.revealGaleText(this.cinematic.full.length);
+    if (this.launchData.multiplayer.isConnected) {
+      this.finishGaleCinematic("finished");
+    } else {
+      // Solo: reveal the remainder, then wait for Continue (Space).
+      this.cinematic?.skip.setText("Space — continue").setVisible(true);
+    }
+  }
+
+  private finishGaleCinematic(reason: "finished" | "skipped" | "audio_failed"): void {
+    if (!this.galeActive || this.galePhase !== "cinematic" || this.galeReady) return;
+    this.galeReady = true;
+    this.destroyGaleCinematic();
+    if (this.launchData.multiplayer.isConnected) {
+      this.launchData.multiplayer.sendGaleCinematicReady(this.galeEncounterId, reason);
+      this.launchData.hud.showNotice("Ready — waiting for the others.");
+    } else {
+      this.beginSoloGaleBattle();
+    }
+  }
+
+  private handleGaleCinematicInput(): boolean {
+    if (!this.galeActive || this.galePhase !== "cinematic") return false;
+    if (this.launchData.multiplayer.isConnected) {
+      this.finishGaleCinematic("skipped");
+      return true;
+    }
+    if (this.cinematicVoiceDone) {
+      this.beginSoloGaleBattle();
+      return true;
+    }
+    return true;
+  }
+
+  private beginSoloGaleBattle(): void {
+    this.galeActive = true;
+    this.galePhase = "battle";
+    this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
+    this.startGaleStorm();
+    this.spawnSoloGaleEncounter();
+    this.launchData.hud.showNotice("The Gale Keeper attacks!");
+  }
+
+  private spawnSoloGaleEncounter(): void {
+    for (const spawn of GALE_ENCOUNTER_SPAWNS) {
+      if (this.enemies.some((enemy) => enemy.spawn.id === spawn.id)) continue;
+      const isBoss = spawn.id === "gale-keeper-replay";
+      const enemy = new EnemyEntity(
+        this,
+        spawn,
+        !isBoss,
+        (cue, style) => this.launchData.gameAudio.playEnemyCue(cue, style),
+        isBoss ? "The Gale Keeper" : undefined,
+        isBoss ? 1.55 : 1,
+        isBoss ? 0.9 : undefined,
+      );
+      this.physics.add.collider(enemy, this.blockers);
+      this.enemies.push(enemy);
+    }
+  }
+
+  private beginGaleBattle(message: GaleBattleBeginMessage): void {
+    this.galeEncounterId = message.encounterId;
+    this.galeActive = true;
+    this.galePhase = "battle";
+    this.destroyGaleCinematic();
+    this.launchData.soundtrack.setCombatEncounter(true, "gale-battle");
+    this.startGaleStorm();
+    this.launchData.hud.showNotice("The Gale Keeper attacks!");
+  }
+
+  private showGaleVictory(_message: GaleVictoryMessage): void {
+    this.galePhase = "victory";
+    this.stopGaleStorm();
+    this.launchData.soundtrack.setCombatEncounter(false);
+    this.launchData.gameAudio.playAreaVictory();
+    const camera = this.cameras.main;
+    const banner = this.add.text(camera.width / 2, 120, "PEACE RETURNS TO LOWHARBOR", {
+      fontFamily: "Georgia, serif", fontSize: "22px", color: "#ffe9a8",
+      stroke: "#273b42", strokeThickness: 5,
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(9600);
+    this.tweens.add({ targets: banner, alpha: 0, delay: 3200, duration: 900, onComplete: () => banner.destroy() });
+    this.launchData.hud.showNotice("The gale falls silent. Lowharbor is at peace once more.");
+  }
+
+  private endGaleEncounter(_message: GaleEncounterAbortedMessage): void {
+    this.galeActive = false;
+    this.galePhase = "idle";
+    this.galeReady = false;
+    this.destroyGaleCinematic();
+    this.stopGaleStorm();
+    this.launchData.soundtrack.setCombatEncounter(false);
+    this.launchData.gameAudio.setRainIntensity(0);
+    this.cameras.main.resetFX();
+  }
+
+  private startGaleStorm(): void {
+    if (this.storm !== null) return;
+    this.storm = new WeatherOverlay(this);
+    this.stormElapsed = 0;
+    this.nextThunderAt = 12_000 + Math.random() * 6_000;
+    this.launchData.gameAudio.setRainIntensity(0.35);
+  }
+
+  private stopGaleStorm(): void {
+    this.storm?.destroy();
+    this.storm = null;
+    this.launchData.gameAudio.setRainIntensity(0);
+  }
+
+  private updateGaleStorm(deltaMs: number): void {
+    if (this.storm === null) return;
+    this.stormElapsed += deltaMs;
+    const snapshot: EnvironmentSnapshot = {
+      timeMinutes: 0,
+      phase: "Evening",
+      formattedTime: "",
+      weather: "rain",
+      rainIntensity: 0.5,
+      tintColor: 0x3a0d12,
+      tintAlpha: 0.18,
+    };
+    this.storm.update(deltaMs, snapshot);
+    if (this.stormElapsed >= this.nextThunderAt) {
+      this.stormElapsed = 0;
+      this.nextThunderAt = 13_000 + Math.random() * 5_000;
+      this.cameras.main.flash(120, 180, 120, 120);
+      this.launchData.gameAudio.playGaleThunder();
+    }
+  }
+
+  private destroyGaleCinematic(): void {
+    if (this.cinematic === null) return;
+    this.cinematic.container.destroy(true);
+    this.cinematic = null;
+  }
+
   private shutdown(): void {
     this.unsubscribeNetworkPlayers?.();
     this.unsubscribePvpImpacts?.();
+    this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.enemyUnsubscribers.length = 0;
+    if (this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) {
+        if (this.remoteEnemyRegions.has(enemy.spawn.id)) enemy.dispose();
+      }
+      this.remoteEnemyRegions.clear();
+    }
     this.remotePlayers.forEach((remote) => { remote.sprite.destroy(); remote.label.destroy(); });
     this.remotePlayers.clear();
+    this.galeUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.galeUnsubscribers.length = 0;
+    this.destroyGaleCinematic();
+    this.stopGaleStorm();
+    this.galeActive = false;
+    this.galePhase = "idle";
+    this.launchData?.gameAudio.setRainIntensity(0);
     this.launchData?.gameAudio.leaveLowharbor();
     this.launchData?.soundtrack.setCombatEncounter(false);
     this.interactions?.destroy();

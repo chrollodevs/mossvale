@@ -20,6 +20,13 @@ import { InteractionSystem } from "../systems/InteractionSystem";
 import { Inventory } from "../systems/Inventory";
 import { getItemDefinition, type ItemId } from "../systems/ItemDefinitions";
 import { PlayerMovement } from "../systems/PlayerMovement";
+import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
+import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
+import type {
+  EnemyAttackMessage,
+  EnemyHitMessage,
+  EnemySnapshotMessage,
+} from "../../../shared/src/enemies.js";
 import { StoryChapter } from "../systems/StoryChapter";
 import { WorldEnvironmentSystem } from "../systems/WorldEnvironmentSystem";
 import { GameHud } from "../ui/GameHud";
@@ -43,8 +50,11 @@ export interface WhisperingHollowLaunchData {
   readonly environment: WorldEnvironmentSystem;
   readonly onUnlockCrystalLantern: () => void;
   readonly onSave: () => void;
-  readonly onLeaveToMossvale: () => void;
+  readonly onLeaveToMossvale: (x?: number, y?: number) => void;
   readonly onRegionChanged: (region: RegionId) => void;
+  readonly multiplayer: MultiplayerSession;
+  readonly ownSessionId: string;
+  readonly spawn?: { readonly x: number; readonly y: number };
   readonly startInEchoingDepths?: boolean;
 }
 
@@ -83,6 +93,18 @@ export class WhisperingHollowScene extends Phaser.Scene {
   private weatherOverlay!: WeatherOverlay;
   private motion!: EnvironmentMotion;
   private enemies: EnemyEntity[] = [];
+  private blockers!: Phaser.Physics.Arcade.StaticGroup;
+  private readonly remotePlayers = new Map<string, {
+    readonly sprite: TemporaryExplorer;
+    readonly label: Phaser.GameObjects.Text;
+    snapshot: ConnectedPlayer["state"];
+    stepTimerMs: number;
+  }>();
+  private unsubscribePlayers: (() => void) | null = null;
+  private readonly enemyUnsubscribers: (() => void)[] = [];
+  private readonly remoteEnemyRegions = new Map<string, string>();
+  private remoteEnemiesInitialized = false;
+  private currentRegion: RegionId = "whispering_hollow";
   private footstepEffects!: FootstepEffects;
   private transitioning = false;
   private bossDefeatedRecorded = false;
@@ -104,17 +126,18 @@ export class WhisperingHollowScene extends Phaser.Scene {
     this.gromtharChallenged = this.bossDefeatedRecorded;
     this.createGround();
 
-    const blockers = this.physics.add.staticGroup();
+    this.blockers = this.physics.add.staticGroup();
     this.motion = new EnvironmentMotion();
-    this.buildEnvironment(blockers);
+    this.buildEnvironment(this.blockers);
     this.createDepthsGate();
 
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
+    const spawn = data.spawn ?? { x: 78, y: 420 };
     this.player = new TemporaryExplorer(
       this,
-      78,
-      420,
+      spawn.x,
+      spawn.y,
       data.profile.appearanceId,
     );
     this.player.setEquipment(data.combatState.weaponId, data.getEquippedCapeId());
@@ -123,7 +146,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
       this.player,
       data.profile.name,
     );
-    this.physics.add.collider(this.player, blockers);
+    this.physics.add.collider(this.player, this.blockers);
 
     const camera = this.cameras.main;
     camera.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
@@ -178,7 +201,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
     if (this.bossDefeatedRecorded) {
       this.enemies.find((enemy) => enemy.spawn.id === "hollow-boss-gromthar")?.makeDormant();
     }
-    this.enemies.forEach((enemy) => this.physics.add.collider(enemy, blockers));
+    this.enemies.forEach((enemy) => this.physics.add.collider(enemy, this.blockers));
 
     this.combat = new CombatController(
       this,
@@ -204,6 +227,14 @@ export class WhisperingHollowScene extends Phaser.Scene {
       (enemy) => enemy.isRematch ? 0 : data.wallet.claimReward(`enemy:${enemy.spawn.id}`, enemy.archetype.rewardCoins)
         ? enemy.archetype.rewardCoins
         : 0,
+      (ability) => data.multiplayer.requestPvpAttack(ability),
+      (enemyId, ability) => data.multiplayer.sendEnemyAttack(enemyId, ability),
+      (amount) => data.multiplayer.sendHeal(amount),
+    );
+    this.enemyUnsubscribers.push(
+      data.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
+      data.multiplayer.subscribeEnemyHit((hit) => this.applyEnemyHit(hit)),
+      data.multiplayer.subscribeEnemyAttack((attack) => this.applyEnemyAttack(attack)),
     );
     data.soundtrack?.setZone("whispering-hollow");
 
@@ -373,6 +404,10 @@ export class WhisperingHollowScene extends Phaser.Scene {
     );
     data.onSave();
 
+    this.unsubscribePlayers = data.multiplayer.subscribePlayers(
+      (players, ownSessionId) => this.updateRemotePlayers(players, ownSessionId),
+    );
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
     if (data.startInEchoingDepths && data.storyChapter.hasEvent("defeated-hollow-chief")) {
       this.time.delayedCall(0, () => this.enterEchoingDepths());
@@ -394,6 +429,8 @@ export class WhisperingHollowScene extends Phaser.Scene {
     if (!this.combat.isKnockbackActive) {
       this.movement.update(time);
     }
+    this.launchData.multiplayer.updateInput(this.movement.getNetworkInput(), delta);
+    this.updateRemoteSprites(delta, time);
     this.player.setEquipment(this.launchData.combatState.weaponId, this.launchData.getEquippedCapeId());
     const onHollowStone =
       (this.player.x >= 864 && this.player.x <= 1088 && this.player.y >= 288 && this.player.y <= 464) ||
@@ -423,31 +460,31 @@ export class WhisperingHollowScene extends Phaser.Scene {
         boss.x,
         boss.y,
       );
-      if (inputEnabled && !this.gromtharChallenged && distToBoss <= 215) {
-        this.gromtharChallenged = true;
-        this.launchData.hud.setInteractionPrompt(null);
-        let speakAfterIntroduction = false;
-        if (!this.launchData.storyChapter.hasEvent("encountered-boss-gromthar")) {
-          this.launchData.storyChapter.record("encountered-boss-gromthar");
-          speakAfterIntroduction = true;
-          this.launchData.onSave();
+        if (inputEnabled && !this.gromtharChallenged && distToBoss <= 215) {
+          this.gromtharChallenged = true;
+          this.launchData.hud.setInteractionPrompt(null);
+          let speakAfterIntroduction = false;
+          if (!this.launchData.storyChapter.hasEvent("encountered-boss-gromthar")) {
+            this.launchData.storyChapter.record("encountered-boss-gromthar");
+            speakAfterIntroduction = true;
+            this.launchData.onSave();
+          }
+          this.launchData.hud.showDialogue(
+            "Gromthar · Chief of the Hollow",
+            [
+              "Halt, bridge-walker. I know the stamp on Mossvale ironwood—your smith's picks chipped the southern counterweight.",
+              "Every shard you take shakes the Echoing Cairn above our dead. You won't lay a hand on this stone!",
+            ],
+            () => {
+              if (speakAfterIntroduction) this.launchData.gameAudio.playCharacterVoice("boss");
+            },
+          );
+        } else if (!this.gromtharMidBeatShown && boss.currentHp <= boss.maxHp * 0.5) {
+          this.gromtharMidBeatShown = true;
+          this.launchData.hud.showNotice(
+            'Gromthar: "The pact holds! Leave the stone whole!"',
+          );
         }
-        this.launchData.hud.showDialogue(
-          "Gromthar · Chief of the Hollow",
-          [
-            "Halt, bridge-walker. I know the stamp on Mossvale ironwood—your smith's picks chipped the southern counterweight.",
-            "Every shard you take shakes the Echoing Cairn above our dead. You will not lay a hand on this stone!",
-          ],
-          () => {
-            if (speakAfterIntroduction) this.launchData.gameAudio.playCharacterVoice("boss");
-          },
-        );
-      } else if (!this.gromtharMidBeatShown && boss.currentHp <= boss.maxHp * 0.5) {
-        this.gromtharMidBeatShown = true;
-        this.launchData.hud.showNotice(
-          "Gromthar: \"The pact holds! Leave the stone whole!\"",
-        );
-      }
     } else if (!this.bossDefeatedRecorded && boss !== undefined && !boss.isAlive) {
       this.bossDefeatedRecorded = true;
       this.launchData.storyChapter.record("defeated-hollow-chief");
@@ -457,7 +494,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
         "Gromthar · Chief of the Hollow",
         [
           "You carry... the surveyor's scent, not the quarryman's. Ivo never struck our stones... he tried to warn your smith.",
-          "His brass compass rests by the Cairn. Set it in the socket... do not break what holds both valleys.",
+          "His brass compass rests by the Cairn. Set it in the socket... don't break what holds both valleys.",
         ],
         () => {
           this.launchData.hud.showNotice(
@@ -484,44 +521,58 @@ export class WhisperingHollowScene extends Phaser.Scene {
       return;
     }
     this.transitioning = true;
-    this.launchData.onRegionChanged("mossvale");
-    this.launchData.gameAudio.playDoor();
-    this.launchData.soundtrack?.setCombatEncounter(false);
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
     this.launchData.hud.setInteractionPrompt(null);
-    this.cameras.main.fadeOut(220, 23, 39, 32, (_cam: unknown, progress: number) => {
-      if (progress >= 1) {
-        this.scene.stop();
-        this.launchData.onLeaveToMossvale();
-      }
+    this.launchData.soundtrack?.setCombatEncounter(false);
+    // Server-backed region change back to Mossvale; the server validates the
+    // western exit and returns the authoritative Mossvale position. In solo play
+    // travelTo resolves accepted with no position and the caller falls back.
+    void this.launchData.multiplayer.travelTo("mossvale").then((travel) => {
+      this.launchData.onRegionChanged("mossvale");
+      this.launchData.gameAudio.playDoor();
+      this.cameras.main.fadeOut(220, 23, 39, 32, (_cam: unknown, progress: number) => {
+        if (progress >= 1) {
+          this.scene.stop();
+          this.launchData.onLeaveToMossvale(travel.x, travel.y);
+        }
+      });
     });
   }
 
-  private enterEchoingDepths(): void {
+  private async enterEchoingDepths(): Promise<void> {
     if (this.transitioning || !this.launchData.storyChapter.hasEvent("defeated-hollow-chief")) return;
     this.transitioning = true;
-    this.launchData.gameAudio.playDoor();
-    this.launchData.onRegionChanged("echoing_depths");
-    this.launchData.onSave();
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
     this.launchData.hud.setInteractionPrompt(null);
+    const travel = await this.launchData.multiplayer.travelTo("echoing_depths");
+    if (!travel.accepted) {
+      this.transitioning = false;
+      this.movement.setEnabled(true);
+      this.interactions.setEnabled(true);
+      return;
+    }
+    this.launchData.gameAudio.playDoor();
+    this.launchData.onRegionChanged("echoing_depths");
+    this.launchData.onSave();
     this.cameras.main.fadeOut(240, 23, 32, 42, (_camera: unknown, progress: number) => {
       if (progress < 1) return;
       this.scene.launch(EchoingDepthsScene.KEY, {
         ...this.launchData,
-        onReturnToHollow: () => this.returnFromEchoingDepths(),
+        spawn: typeof travel.x === "number" && typeof travel.y === "number" ? { x: travel.x, y: travel.y } : undefined,
+        onReturnToHollow: (x?: number, y?: number) => this.returnFromEchoingDepths(x, y),
       });
       this.scene.sleep();
     });
   }
 
-  private returnFromEchoingDepths(): void {
+  private returnFromEchoingDepths(x?: number, y?: number): void {
     this.launchData.onRegionChanged("whispering_hollow");
-    this.player.setPosition(1145, 265);
+    const hasPosition = typeof x === "number" && typeof y === "number";
+    this.player.setPosition(hasPosition ? x : 1145, hasPosition ? y : 265);
     const body = this.player.body;
-    if (body instanceof Phaser.Physics.Arcade.Body) body.reset(1145, 265);
+    if (body instanceof Phaser.Physics.Arcade.Body) body.reset(hasPosition ? x : 1145, hasPosition ? y : 265);
     this.transitioning = false;
     this.scene.wake();
     this.cameras.main.fadeIn(220, 23, 39, 32);
@@ -537,7 +588,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
         "Echoing Cairn",
         [
           "The Echoing Cairn shudders under an uneven hum, its quartz ring trembling out of tune.",
-          "Gromthar watches the clearing from the south. You will have to face the Chief of the Hollow before you can touch the eastern anchor.",
+          "Gromthar watches the clearing from the south. You'll have to face the Chief of the Hollow before you can touch the eastern anchor.",
         ],
         () => {},
       );
@@ -1127,7 +1178,113 @@ export class WhisperingHollowScene extends Phaser.Scene {
     });
   }
 
+  private applyEnemySnapshot(snapshot: EnemySnapshotMessage): void {
+    if (snapshot.region !== this.currentRegion) return;
+    if (!this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) enemy.dispose();
+      this.enemies.length = 0;
+      this.remoteEnemyRegions.clear();
+      this.remoteEnemiesInitialized = true;
+    }
+    const seen = new Set<string>();
+    for (const state of snapshot.enemies) {
+      seen.add(state.id);
+      this.remoteEnemyRegions.set(state.id, state.region);
+      let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy === undefined) {
+        enemy = new EnemyEntity(
+          this,
+          { id: state.id, kind: state.kind, x: state.x, y: state.y },
+          false, undefined, undefined, 1, 1, true,
+        );
+        this.enemies.push(enemy);
+        this.physics.add.collider(enemy, this.blockers);
+      }
+      enemy.applyRemoteState(state.x, state.y, state.hp, state.alive, state.engaged, state.phase);
+    }
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (this.remoteEnemyRegions.has(enemy.spawn.id) && !seen.has(enemy.spawn.id)) {
+        enemy.dispose();
+        this.remoteEnemyRegions.delete(enemy.spawn.id);
+        this.enemies.splice(i, 1);
+      }
+    }
+  }
+
+  private applyEnemyHit(hit: EnemyHitMessage): void {
+    const enemy = this.enemies.find((candidate) => candidate.spawn.id === hit.id);
+    if (enemy === undefined) return;
+    enemy.playRemoteHitFeedback();
+    this.combat.showHitFeedback(hit.damage, enemy.x, enemy.y);
+    if (hit.killed) this.combat.handleRemoteEnemyDefeated(enemy);
+  }
+
+  private applyEnemyAttack(attack: EnemyAttackMessage): void {
+    if (attack.targetId !== this.launchData.ownSessionId) return;
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+  }
+
+  private updateRemotePlayers(players: readonly ConnectedPlayer[], ownSessionId: string): void {
+    const seen = new Set<string>();
+    for (const connected of players) {
+      const region = connected.state.region ?? "mossvale";
+      if (connected.sessionId === ownSessionId || region !== "whispering_hollow") continue;
+      seen.add(connected.sessionId);
+      let remote = this.remotePlayers.get(connected.sessionId);
+      if (remote === undefined) {
+        const appearance = isPlayerAppearanceId(connected.state.appearanceId)
+          ? connected.state.appearanceId
+          : DEFAULT_APPEARANCE_ID;
+        const sprite = new TemporaryExplorer(this, connected.state.x, connected.state.y, appearance);
+        const body = sprite.body;
+        if (body instanceof Phaser.Physics.Arcade.Body) {
+          body.enable = false;
+          body.setVelocity(0, 0);
+        }
+        const label = this.add.text(connected.state.x, connected.state.y - 57, connected.state.name, {
+          fontFamily: "Georgia, serif", fontSize: "10px", color: "#f4e5c5",
+          stroke: "#172720", strokeThickness: 3,
+        }).setOrigin(0.5, 1).setDepth(connected.state.y + 60);
+        remote = { sprite, label, snapshot: connected.state, stepTimerMs: 0 };
+        this.remotePlayers.set(connected.sessionId, remote);
+      } else {
+        remote.snapshot = connected.state;
+        remote.label.setText(connected.state.name);
+      }
+    }
+    for (const [sessionId, remote] of this.remotePlayers) {
+      if (seen.has(sessionId)) continue;
+      remote.sprite.destroy();
+      remote.label.destroy();
+      this.remotePlayers.delete(sessionId);
+    }
+  }
+
+  private updateRemoteSprites(delta: number, time: number): void {
+    const blend = 1 - Math.exp(-delta / 70);
+    for (const remote of this.remotePlayers.values()) {
+      remote.sprite.x = Phaser.Math.Linear(remote.sprite.x, remote.snapshot.x, blend);
+      remote.sprite.y = Phaser.Math.Linear(remote.sprite.y, remote.snapshot.y, blend);
+      remote.sprite.showPose(remote.snapshot.facing, remote.snapshot.moving, false, time);
+      remote.label.setPosition(remote.sprite.x, remote.sprite.y - 56).setDepth(remote.sprite.y + 60);
+    }
+  }
+
   private handleShutdown(): void {
+    this.unsubscribePlayers?.();
+    this.unsubscribePlayers = null;
+    this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.enemyUnsubscribers.length = 0;
+    for (const enemy of this.enemies) {
+      if (this.remoteEnemyRegions.has(enemy.spawn.id)) enemy.dispose();
+    }
+    this.remoteEnemyRegions.clear();
+    this.remotePlayers.forEach((remote) => {
+      remote.sprite.destroy();
+      remote.label.destroy();
+    });
+    this.remotePlayers.clear();
     this.interactions.destroy();
     this.gathering.destroy();
     this.combat.destroy();

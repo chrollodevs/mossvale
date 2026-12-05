@@ -62,6 +62,7 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   private readonly activeAttackEffects = new Set<Phaser.GameObjects.GameObject>();
   private readonly activeAttackTimers = new Set<Phaser.Time.TimerEvent>();
   private readonly allowRespawn: boolean;
+  private readonly remote: boolean;
 
   constructor(
     scene: Phaser.Scene,
@@ -74,15 +75,17 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
     displayName?: string,
     displayScale = 1,
     shadowScale = displayScale,
+    remote = false,
   ) {
     const archetype = ENEMY_ARCHETYPES[spawn.kind];
     super(scene, spawn.x, spawn.y, archetype.idleTexture, 0);
     this.spawn = spawn;
     this.archetype = archetype;
     this.displayName = displayName ?? archetype.label;
-    this.allowRespawn = allowRespawn;
+    this.remote = remote;
+    this.allowRespawn = allowRespawn && !remote;
     this.hp = archetype.maxHp;
-    this.sleeping = archetype.sleepAnim !== undefined;
+    this.sleeping = !remote && archetype.sleepAnim !== undefined;
 
     scene.add.existing(this);
     scene.physics.add.existing(this);
@@ -221,6 +224,11 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
     playerAlive: boolean,
     onAttackPlayer: (damage: number, from: { x: number; y: number }) => void,
   ): void {
+    if (this.remote) {
+      // Server owns AI/position/HP; the scene drives visuals via applyRemoteState.
+      this.syncVisuals();
+      return;
+    }
     if (!this.alive) {
       return;
     }
@@ -1103,6 +1111,90 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
   private clearBossTelegraphs(): void {
     for (const effect of this.bossTelegraphs) effect.destroy();
     this.bossTelegraphs.length = 0;
+  }
+
+  // Server-driven state for multiplayer. The client never decides HP or death.
+  applyRemoteState(
+    x: number,
+    y: number,
+    hp: number,
+    alive: boolean,
+    engaged: boolean,
+    phase: number,
+    pattern = 0,
+  ): void {
+    const wasAlive = this.alive;
+    const previousPattern = this.attackPatternIndex;
+    this.x = x;
+    this.y = y;
+    this.hp = hp;
+    this.alive = alive;
+    this.engaged = alive && engaged;
+    this.bossPhase = phase as NecromancerPhase;
+    if (this.archetype.tier === "boss" && phase >= 2) this.bossEnraged = true;
+    this.attackPatternIndex = pattern;
+    const body = this.body;
+    if (body instanceof Phaser.Physics.Arcade.Body) {
+      body.enable = alive;
+      if (alive) body.reset(x, y);
+    }
+    this.setVisible(alive);
+    this.shadow.setVisible(alive);
+    if (alive) {
+      if (!wasAlive) this.playAnim(this.archetype.sleepAnim ?? this.archetype.idleAnim);
+      else this.playAnim(this.engaged ? this.archetype.runAnim : this.archetype.idleAnim);
+      const barW = this.archetype.tier === "boss" ? 62 : 32;
+      const showBar = this.engaged || hp < this.archetype.maxHp;
+      this.hpBarBg.setVisible(showBar);
+      this.hpBarFill.setVisible(showBar);
+      this.hpBarFill.width = Math.max(0, (barW * hp) / this.archetype.maxHp);
+      this.nameLabel.setVisible(this.archetype.tier === "elite" || this.archetype.tier === "boss" || this.engaged);
+      this.restoreArchetypeTint();
+      // Render an authoritative telegraph when the server advances the pattern.
+      if (this.remote && this.engaged && pattern !== previousPattern) {
+        this.playRemoteTelegraph(pattern);
+      }
+    } else {
+      this.hpBarBg.setVisible(false);
+      this.hpBarFill.setVisible(false);
+      this.nameLabel.setVisible(false);
+      if (wasAlive) this.playAnim(this.archetype.deathAnim);
+    }
+    this.syncVisuals();
+  }
+
+  // Lightweight authoritative telegraph for remote bosses. The server owns the
+  // real attack; this only visualizes the incoming pattern during its windup.
+  playRemoteTelegraph(pattern: number): void {
+    if (this.archetype.bossStyle !== "echo_warden") return;
+    this.setTint(this.bossEnraged ? 0xff9e7d : 0x86c9be);
+    const color = pattern === 0 ? 0x78e0d1 : pattern === 1 ? 0x80e2d2 : 0x9d80d9;
+    const radius = pattern === 0 ? 94 : pattern === 1 ? 44 : 86;
+    const ring = this.scene.add.circle(this.x, this.y - 6, radius)
+      .setStrokeStyle(2, color, 0.85).setDepth(this.y - 1);
+    this.bossTelegraphs.push(ring);
+    this.scene.tweens.add({
+      targets: ring, scale: 1.12, alpha: 0, duration: 620,
+      onComplete: () => {
+        ring.destroy();
+        const index = this.bossTelegraphs.indexOf(ring);
+        if (index >= 0) this.bossTelegraphs.splice(index, 1);
+      },
+    });
+  }
+
+  playRemoteHitFeedback(): void {
+    this.hitFlashUntil = this.scene.time.now + 120;
+    this.setTintFill(0xfff1d6);
+    if (this.archetype.hurtAnim !== undefined) this.playAnim(this.archetype.hurtAnim);
+  }
+
+  dispose(): void {
+    this.shadow.destroy();
+    this.hpBarBg.destroy();
+    this.hpBarFill.destroy();
+    this.nameLabel.destroy();
+    this.destroy();
   }
 
   private syncVisuals(): void {

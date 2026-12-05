@@ -14,13 +14,20 @@ import type { CapeId } from "../systems/CosmeticDefinitions";
 import { InteractionSystem, type InteractionTarget } from "../systems/InteractionSystem";
 import { Inventory } from "../systems/Inventory";
 import { ItemId } from "../systems/ItemDefinitions";
+import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
 import { PixelParticleSystem } from "../systems/PixelParticleSystem";
 import { PlayerMovement } from "../systems/PlayerMovement";
 import { StoryChapter } from "../systems/StoryChapter";
 import { WorldEnvironmentSystem } from "../systems/WorldEnvironmentSystem";
 import { GameHud } from "../ui/GameHud";
+import type { RegionId } from "../systems/SaveSystem";
 import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 import { WeatherOverlay } from "../world/WeatherOverlay";
+import type {
+  EnemyAttackMessage,
+  EnemyHitMessage,
+  EnemySnapshotMessage,
+} from "../../../shared/src/enemies.js";
 
 interface EchoingDepthsLaunchData {
   readonly hud: GameHud;
@@ -36,7 +43,10 @@ interface EchoingDepthsLaunchData {
   readonly environment: WorldEnvironmentSystem;
   readonly onSave: () => void;
   readonly onRegionChanged: (region: "whispering_hollow" | "echoing_depths") => void;
-  readonly onReturnToHollow: () => void;
+  readonly onReturnToHollow: (x?: number, y?: number) => void;
+  readonly multiplayer: MultiplayerSession;
+  readonly ownSessionId: string;
+  readonly spawn?: { readonly x: number; readonly y: number };
 }
 
 function isLaunchData(value: unknown): value is EchoingDepthsLaunchData {
@@ -49,7 +59,9 @@ function isLaunchData(value: unknown): value is EchoingDepthsLaunchData {
     "storyChapter" in value && value.storyChapter instanceof StoryChapter &&
     "onSave" in value && typeof value.onSave === "function" &&
     "onRegionChanged" in value && typeof value.onRegionChanged === "function" &&
-    "onReturnToHollow" in value && typeof value.onReturnToHollow === "function";
+    "onReturnToHollow" in value && typeof value.onReturnToHollow === "function" &&
+    "multiplayer" in value && value.multiplayer instanceof MultiplayerSession &&
+    "ownSessionId" in value && typeof value.ownSessionId === "string";
 }
 
 const WORLD_WIDTH = 1280;
@@ -86,7 +98,13 @@ export class EchoingDepthsScene extends Phaser.Scene {
   private northWallCollision!: Phaser.GameObjects.Rectangle;
   private ashRegisterPlate!: Phaser.GameObjects.Rectangle;
   private ashRegisterLabel!: Phaser.GameObjects.Text;
-  private bossBars: { readonly id: string; readonly enemy: EnemyEntity; readonly frame: Phaser.GameObjects.Rectangle; readonly fill: Phaser.GameObjects.Rectangle; readonly label: Phaser.GameObjects.Text }[] = [];
+  private bossBars: { readonly id: string; readonly frame: Phaser.GameObjects.Rectangle; readonly fill: Phaser.GameObjects.Rectangle; readonly label: Phaser.GameObjects.Text }[] = [];
+  private blockers!: Phaser.Physics.Arcade.StaticGroup;
+  private readonly enemyUnsubscribers: (() => void)[] = [];
+  private readonly remoteEnemyRegions = new Map<string, string>();
+  private remoteEnemiesInitialized = false;
+  private readonly remoteDormant = new Set<string>();
+  private currentRegion: RegionId = "echoing_depths";
 
   constructor() { super(EchoingDepthsScene.KEY); }
 
@@ -139,14 +157,15 @@ export class EchoingDepthsScene extends Phaser.Scene {
     this.createGround();
     this.registerBatAnimations();
     this.registerNecromancerAnimations();
-    const blockers = this.physics.add.staticGroup();
-    this.createEnvironment(blockers);
+    this.blockers = this.physics.add.staticGroup();
+    this.createEnvironment(this.blockers);
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
-    this.player = new TemporaryExplorer(this, ENTRY.x, ENTRY.y, input.profile.appearanceId);
+    const spawn = input.spawn ?? ENTRY;
+    this.player = new TemporaryExplorer(this, spawn.x, spawn.y, input.profile.appearanceId);
     this.player.setEquipment(input.combatState.weaponId, input.getEquippedCapeId());
     this.nameplate = new CharacterNameplate(this, this.player, input.profile.name);
-    this.physics.add.collider(this.player, blockers);
+    this.physics.add.collider(this.player, this.blockers);
     this.physics.add.existing(this.northWallCollision, true);
     this.physics.add.collider(this.player, this.northWallCollision);
     const camera = this.cameras.main;
@@ -178,7 +197,7 @@ export class EchoingDepthsScene extends Phaser.Scene {
     ));
     if (this.bossDefeatRecorded) this.enemies.find((enemy) => enemy.spawn.id === WARDEN_ID)?.makeDormant();
     if (this.necromancerDefeatRecorded) this.enemies.find((enemy) => enemy.spawn.id === NECROMANCER_ID)?.makeDormant();
-    this.enemies.forEach((enemy) => this.physics.add.collider(enemy, blockers));
+    this.enemies.forEach((enemy) => this.physics.add.collider(enemy, this.blockers));
     this.createBossBars();
     this.combat = new CombatController(
       this, this.player, input.combatState, input.inventory, this.enemies, input.gameAudio,
@@ -218,6 +237,14 @@ export class EchoingDepthsScene extends Phaser.Scene {
       },
       (enemy) => enemy.isRematch ? 0 : input.wallet.claimReward(`enemy:${enemy.spawn.id}`, enemy.archetype.rewardCoins)
         ? enemy.archetype.rewardCoins : 0,
+      (ability) => input.multiplayer.requestPvpAttack(ability),
+      (enemyId, ability) => input.multiplayer.sendEnemyAttack(enemyId, ability),
+      (amount) => input.multiplayer.sendHeal(amount),
+    );
+    this.enemyUnsubscribers.push(
+      input.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
+      input.multiplayer.subscribeEnemyHit((hit) => this.applyEnemyHit(hit)),
+      input.multiplayer.subscribeEnemyAttack((attack) => this.applyEnemyAttack(attack)),
     );
     this.interactions = new InteractionSystem(this, this.player, this.createTargets(),
       (prompt) => input.hud.setInteractionPrompt(prompt), () => input.gameAudio.playInteraction());
@@ -421,16 +448,19 @@ export class EchoingDepthsScene extends Phaser.Scene {
   private returnToHollow(): void {
     if (this.transitioning) return;
     this.transitioning = true;
-    this.launchData.gameAudio.playDoor();
-    this.launchData.soundtrack?.setCombatEncounter(false);
-    this.launchData.soundtrack?.setZone("whispering-hollow");
-    this.launchData.onRegionChanged("whispering_hollow");
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
-    this.cameras.main.fadeOut(220, 23, 32, 42, (_camera: unknown, progress: number) => {
-      if (progress < 1) return;
-      this.scene.stop();
-      this.launchData.onReturnToHollow();
+    this.launchData.hud.setInteractionPrompt(null);
+    this.launchData.soundtrack?.setCombatEncounter(false);
+    void this.launchData.multiplayer.travelTo("whispering_hollow").then((travel) => {
+      this.launchData.gameAudio.playDoor();
+      this.launchData.soundtrack?.setZone("whispering-hollow");
+      this.launchData.onRegionChanged("whispering_hollow");
+      this.cameras.main.fadeOut(220, 23, 32, 42, (_camera: unknown, progress: number) => {
+        if (progress < 1) return;
+        this.scene.stop();
+        this.launchData.onReturnToHollow(travel.x, travel.y);
+      });
     });
   }
 
@@ -603,14 +633,66 @@ export class EchoingDepthsScene extends Phaser.Scene {
     this.northWallCollision = this.add.rectangle(WORLD_WIDTH / 2, NORTH_WALL_BASELINE_Y + 8, WORLD_WIDTH, 16, 0, 0);
   }
 
+  private applyEnemySnapshot(snapshot: EnemySnapshotMessage): void {
+    if (snapshot.region !== this.currentRegion) return;
+    if (!this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) enemy.dispose();
+      this.enemies.length = 0;
+      this.remoteEnemyRegions.clear();
+      this.remoteEnemiesInitialized = true;
+    }
+    const seen = new Set<string>();
+    for (const state of snapshot.enemies) {
+      seen.add(state.id);
+      this.remoteEnemyRegions.set(state.id, state.region);
+      let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy === undefined) {
+        enemy = new EnemyEntity(
+          this,
+          { id: state.id, kind: state.kind, x: state.x, y: state.y },
+          false, undefined, undefined, 1, 1, true,
+        );
+        this.enemies.push(enemy);
+        this.physics.add.collider(enemy, this.blockers);
+      }
+      enemy.applyRemoteState(state.x, state.y, state.hp, state.alive, state.engaged, state.phase);
+      // Preserve scripted boss defeats across the server's authoritative state.
+      if ((state.id === WARDEN_ID && this.bossDefeatRecorded) ||
+        (state.id === NECROMANCER_ID && this.necromancerDefeatRecorded)) {
+        this.remoteDormant.add(state.id);
+      }
+      if (this.remoteDormant.has(state.id)) enemy.makeDormant();
+    }
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (this.remoteEnemyRegions.has(enemy.spawn.id) && !seen.has(enemy.spawn.id)) {
+        enemy.dispose();
+        this.remoteEnemyRegions.delete(enemy.spawn.id);
+        this.remoteDormant.delete(enemy.spawn.id);
+        this.enemies.splice(i, 1);
+      }
+    }
+  }
+
+  private applyEnemyHit(hit: EnemyHitMessage): void {
+    const enemy = this.enemies.find((candidate) => candidate.spawn.id === hit.id);
+    if (enemy === undefined) return;
+    enemy.playRemoteHitFeedback();
+    this.combat.showHitFeedback(hit.damage, enemy.x, enemy.y);
+    if (hit.killed) this.combat.handleRemoteEnemyDefeated(enemy);
+  }
+
+  private applyEnemyAttack(attack: EnemyAttackMessage): void {
+    if (attack.targetId !== this.launchData.ownSessionId) return;
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+  }
+
   private createBossBars(): void {
     const specs = [
       { id: WARDEN_ID, tint: 0x62cbb9, title: "THE RESONANCE WARDEN" },
       { id: NECROMANCER_ID, tint: 0xd34d72, title: "THE NECROMANCER" },
     ];
     for (const spec of specs) {
-      const enemy = this.enemies.find((candidate) => candidate.spawn.id === spec.id);
-      if (!enemy) continue;
       const width = 340;
       const y = 48;
       const frame = this.add.rectangle(this.scale.width / 2, y, width + 10, 14, 0x151b21, 0.92)
@@ -621,29 +703,45 @@ export class EchoingDepthsScene extends Phaser.Scene {
         color: spec.id === NECROMANCER_ID ? "#ffc0d0" : "#c7f2e6", fontFamily: "Georgia, serif", fontSize: "11px", fontStyle: "bold",
         stroke: "#10171d", strokeThickness: 4,
       }).setOrigin(0.5).setScrollFactor(0).setVisible(false).setDepth(3002);
-      this.bossBars.push({ id: spec.id, enemy, frame, fill, label });
+      this.bossBars.push({ id: spec.id, frame, fill, label });
     }
   }
 
   private updateBossBars(): void {
     const width = 340;
-    const focusedBoss = this.bossBars
-      .filter((bar) => bar.enemy.isAlive && Phaser.Math.Distance.Between(this.player.x, this.player.y, bar.enemy.x, bar.enemy.y) <= 390)
-      .sort((a, b) => Phaser.Math.Distance.Between(this.player.x, this.player.y, a.enemy.x, a.enemy.y) - Phaser.Math.Distance.Between(this.player.x, this.player.y, b.enemy.x, b.enemy.y))[0];
-    for (const bar of this.bossBars) {
-      const nearby = bar === focusedBoss;
+    const resolved = this.bossBars.map((bar) => ({
+      bar,
+      enemy: this.enemies.find((candidate) => candidate.spawn.id === bar.id),
+    }));
+    const focused = resolved
+      .filter((entry) => entry.enemy !== undefined && entry.enemy.isAlive &&
+        Phaser.Math.Distance.Between(this.player.x, this.player.y, entry.enemy.x, entry.enemy.y) <= 390)
+      .sort((a, b) =>
+        Phaser.Math.Distance.Between(this.player.x, this.player.y, a.enemy!.x, a.enemy!.y) -
+        Phaser.Math.Distance.Between(this.player.x, this.player.y, b.enemy!.x, b.enemy!.y))[0];
+    for (const { bar, enemy } of resolved) {
+      const nearby = enemy !== undefined && enemy === focused?.enemy;
       bar.frame.setVisible(nearby);
       bar.fill.setVisible(nearby).setPosition((this.scale.width - width) / 2, 48);
       bar.label.setVisible(nearby).setPosition(this.scale.width / 2, 32);
+      if (enemy === undefined) continue;
       if (bar.id === NECROMANCER_ID) {
         const phaseNames = ["THE SUMMONER", "THE UNBOUND", "FINAL AWAKENING"] as const;
-        bar.label.setText(`${phaseNames[bar.enemy.currentBossPhase - 1]} · THE NECROMANCER`);
+        bar.label.setText(`${phaseNames[enemy.currentBossPhase - 1]} · THE NECROMANCER`);
       }
-      bar.fill.width = width * Phaser.Math.Clamp(bar.enemy.currentHp / bar.enemy.maxHp, 0, 1);
+      bar.fill.width = width * Phaser.Math.Clamp(enemy.currentHp / enemy.maxHp, 0, 1);
     }
   }
 
   private handleShutdown(): void {
+    this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.enemyUnsubscribers.length = 0;
+    if (this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) {
+        if (this.remoteEnemyRegions.has(enemy.spawn.id)) enemy.dispose();
+      }
+      this.remoteEnemyRegions.clear();
+    }
     this.interactions?.destroy();
     this.combat?.destroy();
     this.weather?.destroy();

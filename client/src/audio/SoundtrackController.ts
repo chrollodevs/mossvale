@@ -8,7 +8,9 @@ export type MusicZone =
   | "combat"
   | "boss"
   | "lowharbor"
-  | "hollow-combat";
+  | "hollow-combat"
+  | "gale-buildup"
+  | "gale-battle";
 
 export interface MusicTrack {
   readonly id?: string;
@@ -95,6 +97,20 @@ export function createMossvaleTracks(baseUrl: string): readonly MusicTrack[] {
       zones: ["lowharbor"],
       loop: true,
     },
+    {
+      id: "gale-buildup",
+      title: "The Gale Keeper Wakes",
+      src: `${baseUrl}audio/music/gale-buildup.mp3`,
+      zones: ["gale-buildup"],
+      loop: false,
+    },
+    {
+      id: "gale-battle",
+      title: "Feel My Wrath",
+      src: `${baseUrl}audio/music/gale-battle.mp3`,
+      zones: ["gale-battle"],
+      loop: true,
+    },
   ];
 }
 
@@ -119,7 +135,7 @@ export class SoundtrackController {
   private readonly fadeTimers = new Map<number, number>();
   private currentIndex = 0;
   private regionalZone: MusicZone = "village";
-  private encounterZone: "combat" | "boss" | "hollow-combat" | null = null;
+  private encounterZone: "combat" | "boss" | "hollow-combat" | "gale-buildup" | "gale-battle" | null = null;
   private preCombatTrackIndex: number | null = null;
   private enabled: boolean;
   private unlocked = false;
@@ -223,7 +239,7 @@ export class SoundtrackController {
     }
   }
 
-  setCombatEncounter(active: boolean, zone: "combat" | "boss" | "hollow-combat" = "combat"): void {
+  setCombatEncounter(active: boolean, zone: "combat" | "boss" | "hollow-combat" | "gale-buildup" | "gale-battle" = "combat"): void {
     if (this.disposed) {
       return;
     }

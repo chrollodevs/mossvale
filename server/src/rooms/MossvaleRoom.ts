@@ -26,9 +26,61 @@ import {
 } from "../../../shared/src/cookOff.js";
 import { getRegionObstacles, PLAYER_BODY, type AABB, type Region } from "../../../shared/src/worldCollision.js";
 import { isPvpWeaponId, isInPvpAttack, knockbackVelocity, PVP_WEAPON_RULES } from "./PvpRules.js";
+import {
+  ENEMY_STATS,
+  ECHOING_DEPTHS_ENEMY_SPAWNS,
+  GALE_ENCOUNTER_SPAWNS,
+  LOWHARBOR_ENEMY_SPAWNS,
+  MOSSVALE_ENEMY_SPAWNS,
+  WHISPERING_HOLLOW_ENEMY_SPAWNS,
+  MULTIPLAYER_ENEMY_MULTIPLIER,
+  isBossKind,
+  type EnemyKind,
+  type EnemySpawnDef,
+  type EnemyStateMessage,
+} from "../../../shared/src/enemies.js";
+import {
+  GALE_ENCOUNTER_VICTORY_RESET_MS,
+  type GaleCinematicEnd,
+  type GaleEncounterAbortReason,
+  type GaleEncounterPhase,
+  type GaleEncounterStateMessage,
+} from "../../../shared/src/encounter.js";
+
+interface EnemyRuntime {
+  id: string;
+  kind: EnemyKind;
+  region: string;
+  x: number;
+  y: number;
+  homeX: number;
+  homeY: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  engaged: boolean;
+  targetId: string | null;
+  phase: number;
+  respawnAt: number;
+  nextAttackAt: number;
+  hitRadius: number;
+  // Authoritative Echo Warden boss-pattern state (0 for non-bosses).
+  pattern: number;
+  windupUntil: number;
+  attackAimAngle: number;
+  attackTargetX: number;
+  attackTargetY: number;
+  bossEnraged: boolean;
+}
+
+const ENEMY_RESPAWN_DELAY_MS = 45_000;
+const ENEMY_SNAPSHOT_INTERVAL_MS = 100;
+const ENEMY_HEAL_RATE_LIMIT_MS = 200;
 
 const MOSSVALE_BOUNDS = { width: 2880, height: 2080 };
 const LOWHARBOR_BOUNDS = { width: 1600, height: 1200 };
+const WHISPERING_HOLLOW_BOUNDS = { width: 1280, height: 832 };
+const ECHOING_DEPTHS_BOUNDS = { width: 1280, height: 832 };
 const WALK_SPEED = 118;
 const SPRINT_SPEED = 188;
 const INPUT_RATE_LIMIT_MS = 30;
@@ -41,11 +93,51 @@ const HOME_ANCHOR = { x: 428, y: 420 };
 const HOME_FALLBACK = { x: 428, y: 444 };
 const LOWHARBOR_ENTER_RANGE = 124;
 const LOWHARBOR_RETURN_RANGE = 104;
+// Whispering Hollow is a server-backed region entered from the eastern sign and
+// exited on the western trail. Coordinates mirror the client scene/sign.
+const WHISPERING_HOLLOW_ENTRANCE = { x: 2810, y: 520 };
+const WHISPERING_HOLLOW_ENTRY_RANGE = 132;
+const WHISPERING_HOLLOW_SPAWN = { x: 90, y: 420 };
+const WHISPERING_HOLLOW_EXIT = { x: 40, y: 420 };
+const WHISPERING_HOLLOW_EXIT_RANGE = 120;
+const MOSSVALE_HOLLOW_RETURN = { x: 2425, y: 380 };
+// Echoing Depths is entered from Whispering Hollow's eastern passage and exits
+// back to the same clearing. Coordinates mirror the client scenes.
+const ECHOING_DEPTHS_ENTRY = { x: 1190, y: 265 };
+const ECHOING_DEPTHS_ENTRY_RANGE = 120;
+const ECHOING_DEPTHS_SPAWN = { x: 82, y: 594 };
+const ECHOING_DEPTHS_EXIT = { x: 116, y: 594 };
+const ECHOING_DEPTHS_EXIT_RANGE = 120;
+const HOLLOW_RETURN_FROM_DEPTHS = { x: 1145, y: 265 };
 const COPPER_LADLE_STATIONS = [
   { id: 0, x: 1360, y: 382 }, { id: 1, x: 1600, y: 382 },
   { id: 2, x: 1360, y: 507 }, { id: 3, x: 1600, y: 507 },
 ] as const;
 const COPPER_LADLE_CLAIM_RANGE = 88;
+
+// Replayable Gale Keeper finale. The portal sits on the beach beside Stormspire,
+// separate from the stormspireGate stair image at (1090,900).
+const STORMSPIRE_PORTAL = { x: 1175, y: 985 };
+const STORMSPIRE_PORTAL_RANGE = 120;
+const GALE_BOSS_ID = "gale-keeper-replay";
+const GALE_ENCOUNTER_IDS = new Set(GALE_ENCOUNTER_SPAWNS.map((spawn) => spawn.id));
+
+interface GaleRuntime {
+  encounterId: number;
+  phase: GaleEncounterPhase;
+  participants: Map<string, { ready: boolean }>;
+  startAt: number;
+  phaseEndsAt: number | null;
+}
+
+// Enemy population by server region. Bosses are never duplicated by the
+// multiplayer population rule; ordinary enemies may be doubled.
+const REGION_ENEMY_SPAWNS: Readonly<Record<string, readonly EnemySpawnDef[]>> = {
+  mossvale: MOSSVALE_ENEMY_SPAWNS,
+  whispering_hollow: WHISPERING_HOLLOW_ENEMY_SPAWNS,
+  echoing_depths: ECHOING_DEPTHS_ENEMY_SPAWNS,
+  lowharbor: LOWHARBOR_ENEMY_SPAWNS,
+};
 
 // Slack (world px) granted to a client's reported position beyond the distance
 // the body could physically cover in the elapsed time, and beyond a server-side
@@ -61,10 +153,23 @@ const POSE_FRESH_MS = 200;
 const REGION_COLLISION: Readonly<Record<Region, readonly AABB[]>> = {
   mossvale: getRegionObstacles("mossvale"),
   lowharbor: getRegionObstacles("lowharbor"),
+  whispering_hollow: getRegionObstacles("whispering_hollow"),
+  echoing_depths: getRegionObstacles("echoing_depths"),
 };
 
 function regionOf(value: string): Region {
-  return value === "lowharbor" ? "lowharbor" : "mossvale";
+  if (value === "lowharbor") return "lowharbor";
+  if (value === "whispering_hollow") return "whispering_hollow";
+  if (value === "echoing_depths") return "echoing_depths";
+  return "mossvale";
+}
+
+function boundsForRegion(value: string): { readonly width: number; readonly height: number } {
+  const region = regionOf(value);
+  if (region === "lowharbor") return LOWHARBOR_BOUNDS;
+  if (region === "whispering_hollow") return WHISPERING_HOLLOW_BOUNDS;
+  if (region === "echoing_depths") return ECHOING_DEPTHS_BOUNDS;
+  return MOSSVALE_BOUNDS;
 }
 
 // Axis-separated AABB resolution against feet position (x, y). Moves along X,
@@ -330,6 +435,17 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
   private readonly readySessions = new Set<string>();
   private activeMatch: ActiveMatch | null = null;
   private matchSeq = 0;
+  private readonly enemies = new Map<string, EnemyRuntime>();
+  private readonly enemyRegions = new Set<string>();
+  private readonly enemyAttackReadyAt = new Map<string, number>();
+  private readonly enemyHealAt = new Map<string, number>();
+  private lastEnemySnapshotAt = 0;
+  private multiplayerPopulation = false;
+  // Lowharbor's enemies are story-gated; the client unlocks each spawn id.
+  private readonly unlockedEnemies = new Set<string>();
+  // Replayable Gale Keeper finale coordinator (null when idle).
+  private gale: GaleRuntime | null = null;
+  private galeSeq = 0;
 
   override onCreate(): void {
     this.setPrivate(true);
@@ -355,7 +471,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       if (payload.px === undefined || payload.py === undefined) return;
       const lastPoseAt = this.lastPoseAt.get(client.sessionId) ?? now;
       this.lastPoseAt.set(client.sessionId, now);
-      const bounds = player.region === "lowharbor" ? LOWHARBOR_BOUNDS : MOSSVALE_BOUNDS;
+      const bounds = boundsForRegion(player.region);
       const obstacles = REGION_COLLISION[regionOf(player.region)];
       if (validateReportedPosition(
         player.x, player.y, payload.px, payload.py,
@@ -372,7 +488,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       const destination = values.destination;
       const player = this.state.players.get(client.sessionId);
       if (!isRequestId(requestId) || player === undefined || player.dead ||
-        (destination !== "mossvale" && destination !== "lowharbor")) {
+        (destination !== "mossvale" && destination !== "lowharbor" && destination !== "whispering_hollow" && destination !== "echoing_depths")) {
         if (isRequestId(requestId)) client.send("region:travel-result", { requestId, accepted: false });
         return;
       }
@@ -389,6 +505,30 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         player.x = MOSSVALE_COASTAL_STOP.x + 78;
         player.y = MOSSVALE_COASTAL_STOP.y + 20;
         accepted = true;
+      } else if (destination === "whispering_hollow" && player.region === "mossvale" &&
+        Math.hypot(player.x - WHISPERING_HOLLOW_ENTRANCE.x, player.y - WHISPERING_HOLLOW_ENTRANCE.y) <= WHISPERING_HOLLOW_ENTRY_RANGE) {
+        player.region = "whispering_hollow";
+        player.x = WHISPERING_HOLLOW_SPAWN.x;
+        player.y = WHISPERING_HOLLOW_SPAWN.y;
+        accepted = true;
+      } else if (destination === "mossvale" && player.region === "whispering_hollow" &&
+        Math.hypot(player.x - WHISPERING_HOLLOW_EXIT.x, player.y - WHISPERING_HOLLOW_EXIT.y) <= WHISPERING_HOLLOW_EXIT_RANGE) {
+        player.region = "mossvale";
+        player.x = MOSSVALE_HOLLOW_RETURN.x;
+        player.y = MOSSVALE_HOLLOW_RETURN.y;
+        accepted = true;
+      } else if (destination === "echoing_depths" && player.region === "whispering_hollow" &&
+        Math.hypot(player.x - ECHOING_DEPTHS_ENTRY.x, player.y - ECHOING_DEPTHS_ENTRY.y) <= ECHOING_DEPTHS_ENTRY_RANGE) {
+        player.region = "echoing_depths";
+        player.x = ECHOING_DEPTHS_SPAWN.x;
+        player.y = ECHOING_DEPTHS_SPAWN.y;
+        accepted = true;
+      } else if (destination === "whispering_hollow" && player.region === "echoing_depths" &&
+        Math.hypot(player.x - ECHOING_DEPTHS_EXIT.x, player.y - ECHOING_DEPTHS_EXIT.y) <= ECHOING_DEPTHS_EXIT_RANGE) {
+        player.region = "whispering_hollow";
+        player.x = HOLLOW_RETURN_FROM_DEPTHS.x;
+        player.y = HOLLOW_RETURN_FROM_DEPTHS.y;
+        accepted = true;
       }
       if (accepted) {
         if (destination === "lowharbor") {
@@ -404,6 +544,12 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         this.knockbacks.delete(client.sessionId);
       }
       client.send("region:travel-result", { requestId, accepted, region: player.region, x: player.x, y: player.y });
+      if (accepted) {
+        this.spawnRegionBase(player.region);
+        this.syncMultiplayerPopulation();
+        this.sendEnemySnapshot(player.region);
+        this.addGaleParticipantOnArrival(client);
+      }
     });
 
     this.onMessage("combat:equip", (client, payload: unknown) => {
@@ -450,6 +596,74 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         this.movementInputs.delete(client.sessionId);
         this.knockbacks.delete(client.sessionId);
         this.respawnAt.set(client.sessionId, Date.now() + RESPAWN_DELAY_MS);
+      }
+    });
+
+    // Server-authoritative PvE: a client sends only an attack intent for a
+    // shared enemy; the server validates range/arc/cooldown/alive and applies
+    // damage to the single shared HP pool.
+    this.onMessage("combat:enemy-attack", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const player = this.state.players.get(client.sessionId);
+      if (player === undefined || player.dead) return;
+      const enemyId = values.enemyId;
+      if (typeof enemyId !== "string") return;
+      const enemy = this.enemies.get(enemyId);
+      if (enemy === undefined || !enemy.alive || enemy.region !== player.region) return;
+      const ability = values.ability === true;
+      const weapon = PVP_WEAPON_RULES[player.weaponId] ?? PVP_WEAPON_RULES.ashwood_staff!;
+      const now = Date.now();
+      const readyAt = this.enemyAttackReadyAt.get(client.sessionId) ?? 0;
+      if (now < readyAt) return;
+      this.enemyAttackReadyAt.set(
+        client.sessionId,
+        now + (ability ? weapon.ability.cooldownMs : weapon.cooldownMs),
+      );
+      // Re-validate geometry server-side against the shared enemy position.
+      const attacker = { x: player.x, y: player.y, facing: player.facing as PlayerFacing };
+      if (!isInPvpAttack(attacker, enemy, weapon, ability, enemy.hitRadius)) return;
+      const damage = ability ? weapon.ability.damage : weapon.damage;
+      enemy.hp = Math.max(0, enemy.hp - damage);
+      enemy.engaged = true;
+      enemy.targetId = client.sessionId;
+      const killed = enemy.hp <= 0;
+      if (killed) {
+        enemy.alive = false;
+        enemy.engaged = false;
+        enemy.targetId = null;
+        enemy.respawnAt = isBossKind(enemy.kind) ? 0 : now + ENEMY_RESPAWN_DELAY_MS;
+        if (enemy.id === GALE_BOSS_ID) this.enterGaleVictory(now);
+      }
+      this.broadcast("enemy:hit", {
+        id: enemy.id, attackerId: client.sessionId, damage, killed, x: enemy.x, y: enemy.y,
+      });
+      this.sendEnemySnapshot(enemy.region);
+    });
+
+    // Authoritative healing: clients request a heal; the server clamps to maxHp
+    // and rate-limits, so local healing can never exceed or overwrite damage.
+    this.onMessage("character:heal", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const player = this.state.players.get(client.sessionId);
+      if (player === undefined || player.dead) return;
+      const amount = values.amount;
+      if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0 || amount > 200) return;
+      const now = Date.now();
+      const last = this.enemyHealAt.get(client.sessionId) ?? 0;
+      if (now - last < ENEMY_HEAL_RATE_LIMIT_MS) return;
+      this.enemyHealAt.set(client.sessionId, now);
+      if (player.hp >= player.maxHp) return;
+      player.hp = Math.min(player.maxHp, player.hp + amount);
+    });
+
+    // Lowharbor's story-gated enemies are spawned only when a client unlocks them.
+    this.onMessage("enemy:unlock", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const player = this.state.players.get(client.sessionId);
+      if (player === undefined || player.region !== "lowharbor") return;
+      const ids = Array.isArray(values.ids) ? values.ids : [];
+      for (const id of ids) {
+        if (typeof id === "string") this.unlockEnemy(id);
       }
     });
 
@@ -517,6 +731,24 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.onMessage("copper:sync", (client) => {
       this.sendSyncResult(client);
     });
+
+    this.onMessage("gale:start", (client) => {
+      this.startGaleEncounter(client);
+    });
+
+    this.onMessage("gale:cinematic-ready", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const encounterId = values.encounterId;
+      const reason = values.reason;
+      if (typeof encounterId !== "number" || !Number.isSafeInteger(encounterId)) return;
+      const end: GaleCinematicEnd = reason === "skipped" ? "skipped"
+        : reason === "audio_failed" ? "audio_failed" : "finished";
+      this.markGaleReady(client.sessionId, encounterId, end);
+    });
+
+    this.onMessage("gale:sync", (client) => {
+      this.sendGaleSyncResult(client);
+    });
   }
 
   override onJoin(client: Client, options: unknown): void {
@@ -547,6 +779,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     }
     this.state.players.set(client.sessionId, player);
     this.lastPoseAt.set(client.sessionId, Date.now());
+    this.spawnRegionBase(player.region);
+    this.syncMultiplayerPopulation();
+    this.sendEnemySnapshot(player.region);
+    this.sendGaleSyncResult(client);
+    this.addGaleParticipantOnArrival(client);
   }
 
   override onLeave(client: Client): void {
@@ -560,10 +797,14 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.knockbacks.delete(client.sessionId);
     this.respawnAt.delete(client.sessionId);
     this.readySessions.delete(client.sessionId);
+    this.enemyAttackReadyAt.delete(client.sessionId);
+    this.enemyHealAt.delete(client.sessionId);
+    this.syncMultiplayerPopulation();
     const match = this.activeMatch;
     if (match !== null && match.players.some((p) => p.sessionId === client.sessionId)) {
       this.abortMatch(match, "disconnect");
     }
+    this.handleGaleParticipantLeave(client.sessionId);
   }
 
   private resolvePlayerAttack(client: Client, requestId: number, ability: boolean): void {
@@ -649,7 +890,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         }
         continue;
       }
-      const bounds = player.region === "lowharbor" ? LOWHARBOR_BOUNDS : MOSSVALE_BOUNDS;
+      const bounds = boundsForRegion(player.region);
       const knockback = this.knockbacks.get(sessionId);
       if (knockback !== undefined) {
         if (now < knockback.until) {
@@ -681,7 +922,309 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         bounds,
       );
     }
+    this.updateEnemies(now, dt);
     this.tickMatch(now);
+    this.tickGaleEncounter(now);
+  }
+
+  private addEnemy(id: string, kind: EnemyKind, region: string, x: number, y: number): void {
+    if (this.enemies.has(id)) return;
+    const stats = ENEMY_STATS[kind];
+    this.enemies.set(id, {
+      id, kind, region, x, y, homeX: x, homeY: y,
+      hp: stats.maxHp, maxHp: stats.maxHp, alive: true,
+      engaged: false, targetId: null, phase: 1,
+      respawnAt: 0, nextAttackAt: 0,
+      hitRadius: stats.tier === "boss" ? 26 : stats.tier === "elite" ? 20 : 16,
+      pattern: 0, windupUntil: 0, attackAimAngle: 0,
+      attackTargetX: x, attackTargetY: y, bossEnraged: false,
+    });
+  }
+
+  private spawnRegionBase(region: string): void {
+    if (region === "lowharbor") return; // story-gated; spawned via enemy:unlock
+    if (this.enemyRegions.has(region)) return;
+    const spawns = REGION_ENEMY_SPAWNS[region];
+    if (!spawns || spawns.length === 0) return;
+    this.enemyRegions.add(region);
+    for (const spawn of spawns) this.addEnemy(spawn.id, spawn.kind, region, spawn.x, spawn.y);
+  }
+
+  private unlockEnemy(id: string): void {
+    if (this.unlockedEnemies.has(id)) return;
+    const spawn = LOWHARBOR_ENEMY_SPAWNS.find((candidate) => candidate.id === id);
+    if (spawn === undefined) return;
+    this.unlockedEnemies.add(id);
+    this.enemyRegions.add("lowharbor");
+    this.addEnemy(spawn.id, spawn.kind, "lowharbor", spawn.x, spawn.y);
+    if (this.multiplayerPopulation && !isBossKind(spawn.kind)) {
+      this.addEnemy(`${spawn.id}-mp`, spawn.kind, "lowharbor", spawn.x + 34, spawn.y + 26);
+    }
+    this.sendEnemySnapshot("lowharbor");
+  }
+
+  // Adds/removes the multiplayer-only duplicate population (ordinary enemies
+  // only) so the count roughly doubles with 2+ players and solo is unchanged.
+  private syncMultiplayerPopulation(): void {
+    const wantMultiplayer = this.state.players.size >= 2;
+    if (wantMultiplayer === this.multiplayerPopulation) return;
+    this.multiplayerPopulation = wantMultiplayer;
+    for (const region of this.enemyRegions) {
+      const spawns = REGION_ENEMY_SPAWNS[region];
+      if (!spawns) continue;
+      for (const spawn of spawns) {
+        if (isBossKind(spawn.kind)) continue;
+        if (region === "lowharbor" && !this.unlockedEnemies.has(spawn.id)) continue;
+        const id = `${spawn.id}-mp`;
+        if (wantMultiplayer) {
+          if (this.state.players.size >= 2) {
+            this.addEnemy(id, spawn.kind, region, spawn.x + 34, spawn.y + 26);
+          }
+        } else {
+          this.enemies.delete(id);
+        }
+      }
+    }
+  }
+
+  private updateEnemies(now: number, dt: number): void {
+    // Ensure each occupied region has enemies, then reconcile population.
+    for (const player of this.state.players.values()) this.spawnRegionBase(player.region);
+    this.syncMultiplayerPopulation();
+
+    const playersByRegion = new Map<string, { id: string; x: number; y: number }[]>();
+    for (const [id, player] of this.state.players.entries()) {
+      if (player.dead) continue;
+      const list = playersByRegion.get(player.region) ?? [];
+      list.push({ id, x: player.x, y: player.y });
+      playersByRegion.set(player.region, list);
+    }
+
+    for (const enemy of this.enemies.values()) {
+      if (!enemy.alive) {
+        if (enemy.respawnAt > 0 && now >= enemy.respawnAt) {
+          enemy.alive = true;
+          enemy.hp = enemy.maxHp;
+          enemy.x = enemy.homeX;
+          enemy.y = enemy.homeY;
+          enemy.engaged = false;
+          enemy.targetId = null;
+          enemy.phase = 1;
+          enemy.respawnAt = 0;
+          enemy.nextAttackAt = now + 400;
+        }
+        continue;
+      }
+      const stats = ENEMY_STATS[enemy.kind];
+      let target: { id: string; x: number; y: number } | null = null;
+      let best = Infinity;
+      for (const candidate of playersByRegion.get(enemy.region) ?? []) {
+        const d = Math.hypot(candidate.x - enemy.x, candidate.y - enemy.y);
+        if (d < best) { best = d; target = candidate; }
+      }
+      const distHome = Math.hypot(enemy.x - enemy.homeX, enemy.y - enemy.homeY);
+      const engaged = target !== null && best <= stats.aggroRadius && distHome <= stats.leashRadius;
+      enemy.engaged = engaged;
+      enemy.targetId = engaged && target !== null ? target.id : null;
+
+      // The Gale Keeper finale boss runs its own authoritative pattern engine.
+      if (enemy.id === GALE_BOSS_ID && this.gale !== null && this.gale.phase === "battle") {
+        this.updateGaleBoss(enemy, target, best, now, dt, stats);
+        continue;
+      }
+
+      const bounds = boundsForRegion(enemy.region);
+      const obstacles = REGION_COLLISION[regionOf(enemy.region)];
+      if (engaged && target !== null) {
+        if (best <= stats.attackRadius) {
+          if (now >= enemy.nextAttackAt) {
+            enemy.nextAttackAt = now + stats.attackCooldownMs;
+            this.enemyHitPlayer(enemy, target.id, stats.damage, now);
+          }
+        } else {
+          const angle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+          const step = stats.speed * dt;
+          const moved = resolveMovement(
+            enemy.x, enemy.y,
+            Math.cos(angle) * step, Math.sin(angle) * step,
+            bounds, obstacles,
+          );
+          enemy.x = moved.x;
+          enemy.y = moved.y;
+        }
+      } else if (distHome > 6) {
+        const angle = Math.atan2(enemy.homeY - enemy.y, enemy.homeX - enemy.x);
+        const step = stats.speed * 0.5 * dt;
+        const moved = resolveMovement(
+          enemy.x, enemy.y,
+          Math.cos(angle) * step, Math.sin(angle) * step,
+          bounds, obstacles,
+        );
+        enemy.x = moved.x;
+        enemy.y = moved.y;
+      }
+    }
+
+    if (now - this.lastEnemySnapshotAt >= ENEMY_SNAPSHOT_INTERVAL_MS) {
+      this.lastEnemySnapshotAt = now;
+      for (const region of this.enemyRegions) this.sendEnemySnapshot(region);
+    }
+  }
+
+  private enemyHitPlayer(enemy: EnemyRuntime, targetId: string, damage: number, now: number): void {
+    const player = this.state.players.get(targetId);
+    if (player === undefined || player.dead || player.region !== enemy.region) return;
+    if ((this.invulnerableUntil.get(targetId) ?? 0) > now) return;
+    player.hp = Math.max(0, player.hp - damage);
+    this.broadcast("enemy:attack", { id: enemy.id, targetId, damage, x: enemy.x, y: enemy.y });
+    if (player.hp <= 0) {
+      player.dead = true;
+      player.moving = false;
+      this.movementInputs.delete(targetId);
+      this.knockbacks.delete(targetId);
+      this.respawnAt.set(targetId, now + RESPAWN_DELAY_MS);
+    }
+  }
+
+  // Authoritative Echo Warden pattern engine for the Gale Keeper finale. Mirrors
+  // the client's recognizable three patterns (+ an enraged dash) with server
+  // timing, targeting, geometry and damage; clients render from the broadcast
+  // pattern index and enemy:attack events.
+  private updateGaleBoss(
+    enemy: EnemyRuntime,
+    target: { id: string; x: number; y: number } | null,
+    dist: number,
+    now: number,
+    dt: number,
+    stats: (typeof ENEMY_STATS)[EnemyKind],
+  ): void {
+    if (!enemy.bossEnraged && enemy.hp > 0 && enemy.hp <= enemy.maxHp * 0.4) {
+      enemy.bossEnraged = true;
+      enemy.phase = 2;
+    }
+    const patternCount = enemy.bossEnraged ? 4 : 3;
+
+    if (enemy.windupUntil > 0) {
+      enemy.engaged = true;
+      if (now >= enemy.windupUntil) {
+        enemy.windupUntil = 0;
+        enemy.nextAttackAt = now + stats.attackCooldownMs * (enemy.bossEnraged ? 0.78 : 1);
+        this.executeGaleBossPattern(enemy, now);
+      }
+      return;
+    }
+
+    if (target === null || dist > stats.aggroRadius) {
+      enemy.engaged = false;
+      enemy.targetId = null;
+      return;
+    }
+
+    enemy.engaged = true;
+    enemy.targetId = target.id;
+
+    if (dist <= stats.attackRadius) {
+      if (now >= enemy.nextAttackAt) {
+        enemy.pattern = (enemy.pattern + 1) % patternCount;
+        let windup = enemy.bossEnraged ? 560 : 700;
+        if (enemy.pattern === 3) windup += 250;
+        enemy.windupUntil = now + windup;
+        enemy.attackAimAngle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+        enemy.attackTargetX = target.x;
+        enemy.attackTargetY = target.y;
+      }
+      return;
+    }
+
+    const angle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+    const step = stats.speed * (enemy.bossEnraged ? 1.24 : 1) * dt;
+    const bounds = boundsForRegion(enemy.region);
+    const obstacles = REGION_COLLISION[regionOf(enemy.region)];
+    const moved = resolveMovement(enemy.x, enemy.y, Math.cos(angle) * step, Math.sin(angle) * step, bounds, obstacles);
+    enemy.x = moved.x;
+    enemy.y = moved.y;
+  }
+
+  private executeGaleBossPattern(enemy: EnemyRuntime, now: number): void {
+    const stats = ENEMY_STATS[enemy.kind];
+    const base = stats.damage;
+    const pattern = enemy.pattern;
+    const aim = enemy.attackAimAngle;
+    const tx = enemy.attackTargetX;
+    const ty = enemy.attackTargetY;
+    const endX = enemy.x + Math.cos(aim) * 310;
+    const endY = enemy.y + Math.sin(aim) * 310;
+
+    for (const [id, player] of this.state.players.entries()) {
+      if (player.dead || player.region !== enemy.region) continue;
+      if ((this.invulnerableUntil.get(id) ?? 0) > now) continue;
+      let hit = false;
+      let damage = base;
+      if (pattern === 0) {
+        // Resonance lane: locked point-to-segment check.
+        hit = this.galePointNearSegment(player.x, player.y, enemy.x, enemy.y, endX, endY, 28);
+      } else if (pattern === 1) {
+        // Staggered landing marks around the locked target point.
+        const offsets = enemy.bossEnraged ? [-58, 0, 58] : [-42, 42];
+        const nx = Math.cos(aim + Math.PI / 2);
+        const ny = Math.sin(aim + Math.PI / 2);
+        for (const offset of offsets) {
+          const mx = tx + nx * offset;
+          const my = ty + ny * offset;
+          if (Math.hypot(player.x - mx, player.y - my) <= 34) { hit = true; break; }
+        }
+        damage = Math.round(base * 0.72);
+      } else if (pattern === 2) {
+        // Outward pulse annulus around the boss.
+        const d = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+        hit = d <= 131 && d >= 96;
+        damage = Math.round(base * 0.82);
+      } else {
+        // Enraged repositioning dash.
+        enemy.x = enemy.x + Math.cos(aim) * 60;
+        enemy.y = enemy.y + Math.sin(aim) * 60;
+        hit = Math.hypot(player.x - enemy.x, player.y - enemy.y) <= 86;
+        damage = Math.round(base * 0.9);
+      }
+      if (hit) this.enemyHitPlayer(enemy, id, damage, now);
+    }
+    this.sendEnemySnapshot(enemy.region);
+  }
+
+  private galePointNearSegment(
+    px: number, py: number,
+    ax: number, ay: number, bx: number, by: number, radius: number,
+  ): boolean {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+    const nx = ax + t * dx;
+    const ny = ay + t * dy;
+    return Math.hypot(px - nx, py - ny) <= radius;
+  }
+
+  private enemyState(enemy: EnemyRuntime): EnemyStateMessage {
+    return {
+      id: enemy.id, kind: enemy.kind, region: enemy.region,
+      x: Math.round(enemy.x), y: Math.round(enemy.y),
+      hp: enemy.hp, maxHp: enemy.maxHp, alive: enemy.alive,
+      engaged: enemy.engaged, targetId: enemy.targetId, phase: enemy.phase,
+      pattern: enemy.pattern,
+      respawnInMs: enemy.alive ? 0 : Math.max(0, enemy.respawnAt - Date.now()),
+    };
+  }
+
+  private sendEnemySnapshot(region: string): void {
+    const enemies: EnemyStateMessage[] = [];
+    for (const enemy of this.enemies.values()) {
+      if (enemy.region === region) enemies.push(this.enemyState(enemy));
+    }
+    for (const [sessionId, player] of this.state.players.entries()) {
+      if (player.region !== region) continue;
+      const client = this.clients.get(sessionId);
+      if (client !== undefined) client.send("enemy:snapshot", { region, enemies });
+    }
   }
 
   // Axis-separated AABB resolution against the player's authoritative feet
@@ -1052,4 +1595,180 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     }
     if (now >= match.endsAt) this.finishMatch(match, now);
   }
+
+  // --- Replayable Gale Keeper finale coordinator -----------------------------
+
+  private galeStateMessage(gale: GaleRuntime, serverTime: number): GaleEncounterStateMessage {
+    return {
+      encounterId: gale.encounterId,
+      phase: gale.phase,
+      participants: Array.from(gale.participants.entries()).map(([sessionId, p]) => ({ sessionId, ready: p.ready })),
+      serverTime,
+      phaseEndsAt: gale.phaseEndsAt,
+    };
+  }
+
+  private broadcastGaleState(): void {
+    const gale = this.gale;
+    if (gale === null) return;
+    const now = Date.now();
+    const message = this.galeStateMessage(gale, now);
+    for (const sessionId of gale.participants.keys()) {
+      const client = this.clients.get(sessionId);
+      if (client !== undefined) client.send("gale:state", message);
+    }
+  }
+
+  private sendGaleSyncResult(client: Client): void {
+    const gale = this.gale;
+    const player = this.state.players.get(client.sessionId);
+    if (gale === null || player === undefined || player.region !== "lowharbor" || !gale.participants.has(client.sessionId)) {
+      client.send("gale:sync-result", { active: false });
+      return;
+    }
+    client.send("gale:sync-result", { active: true, state: this.galeStateMessage(gale, Date.now()) });
+  }
+
+  private startGaleEncounter(client: Client): void {
+    if (this.gale !== null) return;
+    const player = this.state.players.get(client.sessionId);
+    if (player === undefined || player.dead || player.region !== "lowharbor") return;
+    if (Math.hypot(player.x - STORMSPIRE_PORTAL.x, player.y - STORMSPIRE_PORTAL.y) > STORMSPIRE_PORTAL_RANGE) return;
+    const participants = new Map<string, { ready: boolean }>();
+    for (const [id, other] of this.state.players.entries()) {
+      if (other.dead || other.region !== "lowharbor") continue;
+      participants.set(id, { ready: false });
+    }
+    if (participants.size === 0) return;
+    const now = Date.now();
+    this.gale = {
+      encounterId: ++this.galeSeq,
+      phase: "cinematic",
+      participants,
+      startAt: now,
+      phaseEndsAt: null,
+    };
+    const message = this.galeStateMessage(this.gale, now);
+    for (const sessionId of participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c === undefined) continue;
+      c.send("gale:state", message);
+      c.send("gale:cinematic-begin", { encounterId: this.gale.encounterId, serverTime: now });
+    }
+  }
+
+  private markGaleReady(sessionId: string, encounterId: number, _reason: GaleCinematicEnd): void {
+    const gale = this.gale;
+    if (gale === null || gale.phase !== "cinematic" || gale.encounterId !== encounterId) return;
+    const participant = gale.participants.get(sessionId);
+    if (participant === undefined || participant.ready) return;
+    participant.ready = true;
+    this.broadcastGaleState();
+    this.tryBeginGaleBattle();
+  }
+
+  private tryBeginGaleBattle(): void {
+    const gale = this.gale;
+    if (gale === null || gale.phase !== "cinematic") return;
+    for (const participant of gale.participants.values()) {
+      if (!participant.ready) return;
+    }
+    const now = Date.now();
+    gale.phase = "battle";
+    gale.startAt = now;
+    gale.phaseEndsAt = null;
+    this.spawnGaleEncounter();
+    const message = this.galeStateMessage(gale, now);
+    for (const sessionId of gale.participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c === undefined) continue;
+      c.send("gale:battle-begin", { encounterId: gale.encounterId, startAt: now, serverTime: now });
+      c.send("gale:state", message);
+    }
+  }
+
+  private spawnGaleEncounter(): void {
+    for (const spawn of GALE_ENCOUNTER_SPAWNS) {
+      this.addEnemy(spawn.id, spawn.kind, "lowharbor", spawn.x, spawn.y);
+    }
+    this.sendEnemySnapshot("lowharbor");
+  }
+
+  private despawnGaleEncounter(): void {
+    for (const id of GALE_ENCOUNTER_IDS) this.enemies.delete(id);
+    this.sendEnemySnapshot("lowharbor");
+  }
+
+  private enterGaleVictory(now: number): void {
+    const gale = this.gale;
+    if (gale === null || gale.phase !== "battle") return;
+    gale.phase = "victory";
+    gale.phaseEndsAt = now + GALE_ENCOUNTER_VICTORY_RESET_MS;
+    const message = this.galeStateMessage(gale, now);
+    for (const sessionId of gale.participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c === undefined) continue;
+      // Replays grant no coins; the original one-time story reward is separate.
+      c.send("gale:victory", { encounterId: gale.encounterId, rewardCoins: 0 });
+      c.send("gale:state", message);
+    }
+  }
+
+  private abortGaleEncounter(reason: GaleEncounterAbortReason): void {
+    const gale = this.gale;
+    if (gale === null) return;
+    this.despawnGaleEncounter();
+    const message = { encounterId: gale.encounterId, reason };
+    for (const sessionId of gale.participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c !== undefined) c.send("gale:aborted", message);
+    }
+    this.gale = null;
+  }
+
+  private handleGaleParticipantLeave(sessionId: string): void {
+    const gale = this.gale;
+    if (gale === null || !gale.participants.has(sessionId)) return;
+    gale.participants.delete(sessionId);
+    if (gale.participants.size === 0) {
+      this.abortGaleEncounter("all_left");
+      return;
+    }
+    if (gale.phase === "cinematic") {
+      this.broadcastGaleState();
+      this.tryBeginGaleBattle();
+    }
+  }
+
+  private addGaleParticipantOnArrival(client: Client): void {
+    const gale = this.gale;
+    if (gale === null || gale.phase !== "cinematic") return;
+    const player = this.state.players.get(client.sessionId);
+    if (player === undefined || player.region !== "lowharbor" || player.dead) return;
+    if (gale.participants.has(client.sessionId)) return;
+    gale.participants.set(client.sessionId, { ready: false });
+    const now = Date.now();
+    const message = this.galeStateMessage(gale, now);
+    for (const sessionId of gale.participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c !== undefined) c.send("gale:state", message);
+    }
+    client.send("gale:cinematic-begin", { encounterId: gale.encounterId, serverTime: now });
+  }
+
+  private tickGaleEncounter(now: number): void {
+    const gale = this.gale;
+    if (gale === null) return;
+    if (gale.phase !== "victory") return;
+    if (gale.phaseEndsAt === null || now < gale.phaseEndsAt) return;
+    gale.phase = "resetting";
+    this.despawnGaleEncounter();
+    const message = { encounterId: gale.encounterId, reason: "reset" as GaleEncounterAbortReason };
+    for (const sessionId of gale.participants.keys()) {
+      const c = this.clients.get(sessionId);
+      if (c !== undefined) c.send("gale:aborted", message);
+    }
+    this.gale = null;
+  }
 }
+

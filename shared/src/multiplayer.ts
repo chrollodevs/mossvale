@@ -36,7 +36,7 @@ export interface NetworkPlayerSnapshot {
   readonly facing: PlayerFacing;
   readonly moving: boolean;
   readonly copperStation: number;
-  readonly region: "mossvale" | "lowharbor";
+  readonly region: "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths";
   readonly hp: number;
   readonly maxHp: number;
   readonly dead: boolean;
@@ -67,7 +67,7 @@ export interface PvpAttackEvent {
 export interface RegionTravelResult {
   readonly requestId: number;
   readonly accepted: boolean;
-  readonly region?: "mossvale" | "lowharbor";
+  readonly region?: "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths";
   readonly x?: number;
   readonly y?: number;
 }

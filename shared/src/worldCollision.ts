@@ -14,11 +14,13 @@ export interface AABB {
   readonly height: number;
 }
 
-export type Region = "mossvale" | "lowharbor";
+export type Region = "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths";
 
 export const WORLD_BOUNDS: Readonly<Record<Region, { readonly width: number; readonly height: number }>> = {
   mossvale: { width: 2880, height: 2080 },
   lowharbor: { width: 1600, height: 1200 },
+  whispering_hollow: { width: 1280, height: 832 },
+  echoing_depths: { width: 1280, height: 832 },
 };
 
 // Player Arcade body (TemporaryExplorer): setSize(12, 8), setOffset(26, 39),
@@ -233,9 +235,22 @@ const LOWHARBOR_OBSTACLES: readonly AABB[] = [
   ...toObstacles(LOWHARBOR_STATIC),
 ];
 
+// Whispering Hollow's collision props are authored in WhisperingHollowScene and
+// are client-authoritative (the Hollow is a bounded sub-region). The server only
+// needs the region bounds to validate reported positions, so no obstacle list is
+// required here; an empty list keeps server movement validation from rejecting
+// valid Hollow movement against Mossvale geometry.
+const WHISPERING_HOLLOW_OBSTACLES: readonly AABB[] = [];
+
+// Echoing Depths' collision props are authored in EchoingDepthsScene and are
+// client-authoritative for the same reason as Whispering Hollow.
+const ECHOING_DEPTHS_OBSTACLES: readonly AABB[] = [];
+
 const REGION_OBSTACLES: Readonly<Record<Region, readonly AABB[]>> = {
   mossvale: MOSSVALE_OBSTACLES,
   lowharbor: LOWHARBOR_OBSTACLES,
+  whispering_hollow: WHISPERING_HOLLOW_OBSTACLES,
+  echoing_depths: ECHOING_DEPTHS_OBSTACLES,
 };
 
 export function getRegionObstacles(region: Region): readonly AABB[] {

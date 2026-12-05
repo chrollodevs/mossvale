@@ -72,6 +72,11 @@ import { HouseInteriorScene } from "./HouseInteriorScene";
 import { WhisperingHollowScene } from "./WhisperingHollowScene";
 import { CopperLadleCookOff, copperLadleStations } from "./CopperLadleCookOff";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
+import type {
+  EnemyAttackMessage,
+  EnemyHitMessage,
+  EnemySnapshotMessage,
+} from "../../../shared/src/enemies.js";
 import { getRegionObstacles, isSegmentBlocked, PLAYER_BODY } from "../../../shared/src/worldCollision.js";
 import { MultiplayerPanel } from "../ui/MultiplayerPanel";
 
@@ -160,6 +165,9 @@ export class FoundationScene extends Phaser.Scene {
   private profile: CharacterProfile | null = null;
   private storyUnsubscribe: (() => void) | null = null;
   private readonly copperUnsubscribers: (() => void)[] = [];
+  private readonly enemyUnsubscribers: (() => void)[] = [];
+  private readonly remoteEnemyRegions = new Map<string, string>();
+  private remoteEnemiesInitialized = false;
   private returningRoadRevealed = false;
   private environmentMotion!: ReturnType<typeof createMossvaleWorld>["motion"];
   private readonly gameAudio = new GameAudioController();
@@ -495,6 +503,13 @@ export class FoundationScene extends Phaser.Scene {
       },
       (enemy) => this.claimEnemyReward(enemy),
       (ability) => this.multiplayer.requestPvpAttack(ability),
+      (enemyId, ability) => this.multiplayer.sendEnemyAttack(enemyId, ability),
+      (amount) => this.multiplayer.sendHeal(amount),
+    );
+    this.enemyUnsubscribers.push(
+      this.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
+      this.multiplayer.subscribeEnemyHit((hit) => this.applyEnemyHit(hit)),
+      this.multiplayer.subscribeEnemyAttack((attack) => this.applyEnemyAttack(attack)),
     );
     this.hud.setCombatHandlers(
       (weaponId) => {
@@ -759,6 +774,12 @@ export class FoundationScene extends Phaser.Scene {
           action: "Rest by the campfire",
           priority: 2,
           interact: () => {
+            if (this.multiplayer.isConnected) {
+              this.multiplayer.sendHeal(30);
+              this.gameAudio.playUiConfirm();
+              this.hud.showNotice("Warmed by the fire — restoring health.");
+              return;
+            }
             const healed = this.combatState.heal(30);
             this.gameAudio.playUiConfirm();
             this.persistProgress();
@@ -996,15 +1017,6 @@ export class FoundationScene extends Phaser.Scene {
     const encounterZone = this.combat.activeEncounterZone;
     this.soundtrack.setCombatEncounter(encounterZone !== null, encounterZone ?? "combat");
     this.interactions.update();
-
-    if (
-      inputEnabled &&
-      this.player.x >= 2495 &&
-      this.player.y >= 325 &&
-      this.player.y <= 435
-    ) {
-      this.enterWhisperingHollow();
-    }
   }
 
   private beginLocationIntroduction(): void {
@@ -1634,7 +1646,7 @@ export class FoundationScene extends Phaser.Scene {
     });
   }
 
-  private enterWhisperingHollow(persist = true, startInEchoingDepths = false): void {
+  private async enterWhisperingHollow(persist = true, startInEchoingDepths = false): Promise<void> {
     if (this.profile === null || this.transitioningRegion) {
       return;
     }
@@ -1642,13 +1654,30 @@ export class FoundationScene extends Phaser.Scene {
     this.transitioningRegion = true;
     this.hud.closeChestStorage();
     this.gameAudio.playDoor();
-    this.currentRegion = "whispering_hollow";
     this.movement.setEnabled(false);
     this.interactions.setEnabled(false);
     this.hud.setInteractionPrompt(null);
     this.soundtrack.setCombatEncounter(false);
+
+    // Server-backed region change (mirrors Lowharbor). When connected the server
+    // validates the eastern sign proximity and returns the authoritative spawn;
+    // in solo play travelTo resolves accepted with no position, so the scene
+    // falls back to its default spawn and behaviour is unchanged.
+    const travel = await this.multiplayer.travelTo("whispering_hollow");
+    if (!travel.accepted) {
+      this.transitioningRegion = false;
+      this.currentRegion = "mossvale";
+      this.movement.setEnabled(true);
+      this.interactions.setEnabled(true);
+      return;
+    }
+
+    this.currentRegion = "whispering_hollow";
     this.soundtrack.setZone("whispering-hollow");
     if (persist) this.persistProgress();
+    const spawn = typeof travel.x === "number" && typeof travel.y === "number"
+      ? { x: travel.x, y: travel.y }
+      : undefined;
 
     this.cameras.main.fadeOut(220, 23, 39, 32, (_cam: unknown, progress: number) => {
       if (progress >= 1) {
@@ -1664,6 +1693,9 @@ export class FoundationScene extends Phaser.Scene {
           getEquippedCapeId: () => this.equippedCapeId,
           storyChapter: this.storyChapter,
           environment: this.environment,
+          multiplayer: this.multiplayer,
+          ownSessionId: this.multiplayer.sessionId ?? "",
+          spawn,
           onUnlockCrystalLantern: () => {
             if (!this.unlockedFurniture.includes("crystal_lantern")) {
               this.unlockedFurniture = [
@@ -1673,7 +1705,7 @@ export class FoundationScene extends Phaser.Scene {
             }
           },
           onSave: () => this.persistProgress(),
-          onLeaveToMossvale: () => this.returnFromWhisperingHollow(),
+          onLeaveToMossvale: (x?: number, y?: number) => this.returnFromWhisperingHollow(x, y),
           onRegionChanged: (region: RegionId) => {
             this.currentRegion = region;
             this.player.setPosition(2490, 380);
@@ -1688,13 +1720,16 @@ export class FoundationScene extends Phaser.Scene {
     });
   }
 
-  private returnFromWhisperingHollow(): void {
+  private returnFromWhisperingHollow(x?: number, y?: number): void {
     this.transitioningRegion = false;
     this.currentRegion = "mossvale";
-    this.player.setPosition(2425, 380);
+    const hasPosition = typeof x === "number" && typeof y === "number";
+    const px = hasPosition ? x : 2425;
+    const py = hasPosition ? y : 380;
+    this.player.setPosition(px, py);
     const body = this.player.body;
     if (body instanceof Phaser.Physics.Arcade.Body) {
-      body.reset(2425, 380);
+      body.reset(px, py);
     }
     this.scene.wake();
     this.cameras.main.fadeIn(220, 23, 39, 32);
@@ -1887,6 +1922,52 @@ export class FoundationScene extends Phaser.Scene {
     } else {
       this.copperLadle.open(stationIndex);
     }
+  }
+
+  private applyEnemySnapshot(snapshot: EnemySnapshotMessage): void {
+    if (snapshot.region !== this.currentRegion) return;
+    if (!this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) enemy.dispose();
+      this.enemies.length = 0;
+      this.remoteEnemyRegions.clear();
+      this.remoteEnemiesInitialized = true;
+    }
+    const seen = new Set<string>();
+    for (const state of snapshot.enemies) {
+      seen.add(state.id);
+      this.remoteEnemyRegions.set(state.id, state.region);
+      let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy === undefined) {
+        enemy = new EnemyEntity(
+          this,
+          { id: state.id, kind: state.kind, x: state.x, y: state.y },
+          false, undefined, undefined, 1, 1, true,
+        );
+        this.enemies.push(enemy);
+      }
+      enemy.applyRemoteState(state.x, state.y, state.hp, state.alive, state.engaged, state.phase);
+    }
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i]!;
+      if (this.remoteEnemyRegions.has(enemy.spawn.id) && !seen.has(enemy.spawn.id)) {
+        enemy.dispose();
+        this.remoteEnemyRegions.delete(enemy.spawn.id);
+        this.enemies.splice(i, 1);
+      }
+    }
+  }
+
+  private applyEnemyHit(hit: EnemyHitMessage): void {
+    const enemy = this.enemies.find((candidate) => candidate.spawn.id === hit.id);
+    if (enemy === undefined) return;
+    enemy.playRemoteHitFeedback();
+    this.combat.showHitFeedback(hit.damage, enemy.x, enemy.y);
+    if (hit.killed) this.combat.handleRemoteEnemyDefeated(enemy);
+  }
+
+  private applyEnemyAttack(attack: EnemyAttackMessage): void {
+    if (attack.targetId !== this.multiplayer.sessionId) return;
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
   }
 
   private updateMultiplayerPlayers(
@@ -2323,6 +2404,14 @@ export class FoundationScene extends Phaser.Scene {
     this.copperLadle?.close();
     this.copperUnsubscribers.forEach((unsubscribe) => unsubscribe());
     this.copperUnsubscribers.length = 0;
+    this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    this.enemyUnsubscribers.length = 0;
+    if (this.remoteEnemiesInitialized) {
+      for (const enemy of this.enemies) {
+        if (this.remoteEnemyRegions.has(enemy.spawn.id)) enemy.dispose();
+      }
+      this.remoteEnemyRegions.clear();
+    }
     this.multiplayer?.dispose();
     this.multiplayerPanel?.destroy();
     this.remotePlayers.forEach((remote) => {

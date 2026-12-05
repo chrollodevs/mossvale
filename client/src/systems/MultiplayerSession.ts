@@ -21,6 +21,20 @@ import {
 import type { WeaponId } from "./WeaponDefinitions";
 import type { CapeId } from "./CosmeticDefinitions";
 import type { CookKey } from "../../../shared/src/cookOff.js";
+import type {
+  EnemyAttackMessage,
+  EnemyHitMessage,
+  EnemySnapshotMessage,
+} from "../../../shared/src/enemies.js";
+import type {
+  GaleBattleBeginMessage,
+  GaleCinematicBeginMessage,
+  GaleCinematicEnd,
+  GaleEncounterAbortedMessage,
+  GaleEncounterStateMessage,
+  GaleSyncResultMessage,
+  GaleVictoryMessage,
+} from "../../../shared/src/encounter.js";
 
 export interface ConnectedPlayer {
   readonly sessionId: string;
@@ -58,6 +72,15 @@ export class MultiplayerSession {
   private readonly copperAbortedListeners = new Set<(aborted: CopperMatchAborted) => void>();
   private readonly copperSyncListeners = new Set<(result: CopperSyncResult) => void>();
   private readonly copperReadyListeners = new Set<(state: CopperReadyState) => void>();
+  private readonly enemySnapshotListeners = new Set<(snapshot: EnemySnapshotMessage) => void>();
+  private readonly enemyHitListeners = new Set<(hit: EnemyHitMessage) => void>();
+  private readonly enemyAttackListeners = new Set<(attack: EnemyAttackMessage) => void>();
+  private readonly galeStateListeners = new Set<(state: GaleEncounterStateMessage) => void>();
+  private readonly galeCinematicListeners = new Set<(message: GaleCinematicBeginMessage) => void>();
+  private readonly galeBattleListeners = new Set<(message: GaleBattleBeginMessage) => void>();
+  private readonly galeVictoryListeners = new Set<(message: GaleVictoryMessage) => void>();
+  private readonly galeAbortedListeners = new Set<(message: GaleEncounterAbortedMessage) => void>();
+  private readonly galeSyncListeners = new Set<(message: GaleSyncResultMessage) => void>();
   private copperInputSeq = 0;
   private players: readonly ConnectedPlayer[] = [];
   private readonly endpoint: string | null;
@@ -154,7 +177,7 @@ export class MultiplayerSession {
     this.room?.send("copper:sync", {});
   }
 
-  travelTo(destination: "mossvale" | "lowharbor", currentHp?: number): Promise<RegionTravelResult> {
+  travelTo(destination: "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths", currentHp?: number): Promise<RegionTravelResult> {
     const room = this.room;
     if (room === null) return Promise.resolve({ requestId: 0, accepted: true, region: destination });
     const requestId = ++this.travelRequestId;
@@ -239,6 +262,79 @@ export class MultiplayerSession {
     return () => this.copperReadyListeners.delete(listener);
   }
 
+  // --- Server-authoritative PvE enemy transport ----------------------------
+
+  subscribeEnemySnapshot(listener: (snapshot: EnemySnapshotMessage) => void): () => void {
+    this.enemySnapshotListeners.add(listener);
+    return () => this.enemySnapshotListeners.delete(listener);
+  }
+
+  subscribeEnemyHit(listener: (hit: EnemyHitMessage) => void): () => void {
+    this.enemyHitListeners.add(listener);
+    return () => this.enemyHitListeners.delete(listener);
+  }
+
+  subscribeEnemyAttack(listener: (attack: EnemyAttackMessage) => void): () => void {
+    this.enemyAttackListeners.add(listener);
+    return () => this.enemyAttackListeners.delete(listener);
+  }
+
+  subscribeGaleState(listener: (state: GaleEncounterStateMessage) => void): () => void {
+    this.galeStateListeners.add(listener);
+    return () => this.galeStateListeners.delete(listener);
+  }
+
+  subscribeGaleCinematic(listener: (message: GaleCinematicBeginMessage) => void): () => void {
+    this.galeCinematicListeners.add(listener);
+    return () => this.galeCinematicListeners.delete(listener);
+  }
+
+  subscribeGaleBattle(listener: (message: GaleBattleBeginMessage) => void): () => void {
+    this.galeBattleListeners.add(listener);
+    return () => this.galeBattleListeners.delete(listener);
+  }
+
+  subscribeGaleVictory(listener: (message: GaleVictoryMessage) => void): () => void {
+    this.galeVictoryListeners.add(listener);
+    return () => this.galeVictoryListeners.delete(listener);
+  }
+
+  subscribeGaleAborted(listener: (message: GaleEncounterAbortedMessage) => void): () => void {
+    this.galeAbortedListeners.add(listener);
+    return () => this.galeAbortedListeners.delete(listener);
+  }
+
+  subscribeGaleSync(listener: (message: GaleSyncResultMessage) => void): () => void {
+    this.galeSyncListeners.add(listener);
+    return () => this.galeSyncListeners.delete(listener);
+  }
+
+  sendEnemyAttack(enemyId: string, ability: boolean): void {
+    this.room?.send("combat:enemy-attack", { enemyId, ability });
+  }
+
+  sendHeal(amount: number): void {
+    if (Number.isInteger(amount) && amount > 0) this.room?.send("character:heal", { amount });
+  }
+
+  sendEnemyUnlock(ids: readonly string[]): void {
+    if (ids.length > 0) this.room?.send("enemy:unlock", { ids });
+  }
+
+  // --- Replayable Gale Keeper finale transport ----------------------------
+
+  startGaleEncounter(): void {
+    this.room?.send("gale:start", {});
+  }
+
+  sendGaleCinematicReady(encounterId: number, reason: GaleCinematicEnd): void {
+    this.room?.send("gale:cinematic-ready", { encounterId, reason });
+  }
+
+  requestGaleSync(): void {
+    this.room?.send("gale:sync", {});
+  }
+
   async leave(): Promise<void> {
     const room = this.room;
     this.room = null;
@@ -297,7 +393,7 @@ export class MultiplayerSession {
       const response: RegionTravelResult = {
         requestId: result.requestId as number,
         accepted: result.accepted,
-        ...(result.region === "mossvale" || result.region === "lowharbor" ? { region: result.region } : {}),
+        ...(result.region === "mossvale" || result.region === "lowharbor" || result.region === "whispering_hollow" || result.region === "echoing_depths" ? { region: result.region } : {}),
         ...(typeof result.x === "number" && Number.isFinite(result.x) ? { x: result.x } : {}),
         ...(typeof result.y === "number" && Number.isFinite(result.y) ? { y: result.y } : {}),
       };
@@ -469,6 +565,91 @@ export class MultiplayerSession {
       if (typeof value.sessionId !== "string" || typeof value.ready !== "boolean") return;
       const state: CopperReadyState = { sessionId: value.sessionId, ready: value.ready };
       this.copperReadyListeners.forEach((listener) => listener(state));
+    });
+    room.onMessage("enemy:snapshot", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.region !== "string" || !Array.isArray(value.enemies)) return;
+      const snapshot: EnemySnapshotMessage = {
+        region: value.region,
+        enemies: value.enemies as EnemySnapshotMessage["enemies"],
+      };
+      this.enemySnapshotListeners.forEach((listener) => listener(snapshot));
+    });
+    room.onMessage("enemy:hit", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.id !== "string" || typeof value.attackerId !== "string" ||
+        typeof value.damage !== "number" || typeof value.killed !== "boolean" ||
+        typeof value.x !== "number" || typeof value.y !== "number") return;
+      const hit: EnemyHitMessage = {
+        id: value.id, attackerId: value.attackerId, damage: value.damage,
+        killed: value.killed, x: value.x, y: value.y,
+      };
+      this.enemyHitListeners.forEach((listener) => listener(hit));
+    });
+    room.onMessage("enemy:attack", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.id !== "string" || typeof value.targetId !== "string" ||
+        typeof value.damage !== "number" || typeof value.x !== "number" || typeof value.y !== "number") return;
+      const attack: EnemyAttackMessage = {
+        id: value.id, targetId: value.targetId, damage: value.damage, x: value.x, y: value.y,
+      };
+      this.enemyAttackListeners.forEach((listener) => listener(attack));
+    });
+    room.onMessage("gale:state", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.encounterId !== "number" || typeof value.phase !== "string" ||
+        !Array.isArray(value.participants) || typeof value.serverTime !== "number") return;
+      const message: GaleEncounterStateMessage = {
+        encounterId: value.encounterId,
+        phase: value.phase as GaleEncounterStateMessage["phase"],
+        participants: value.participants as GaleEncounterStateMessage["participants"],
+        serverTime: value.serverTime,
+        phaseEndsAt: typeof value.phaseEndsAt === "number" ? value.phaseEndsAt : null,
+      };
+      this.galeStateListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("gale:cinematic-begin", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.encounterId !== "number" || typeof value.serverTime !== "number") return;
+      const message: GaleCinematicBeginMessage = { encounterId: value.encounterId, serverTime: value.serverTime };
+      this.galeCinematicListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("gale:battle-begin", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.encounterId !== "number" || typeof value.startAt !== "number" || typeof value.serverTime !== "number") return;
+      const message: GaleBattleBeginMessage = { encounterId: value.encounterId, startAt: value.startAt, serverTime: value.serverTime };
+      this.galeBattleListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("gale:victory", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.encounterId !== "number" || typeof value.rewardCoins !== "number") return;
+      const message: GaleVictoryMessage = { encounterId: value.encounterId, rewardCoins: value.rewardCoins };
+      this.galeVictoryListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("gale:aborted", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.encounterId !== "number" ||
+        (value.reason !== "all_left" && value.reason !== "reset")) return;
+      const message: GaleEncounterAbortedMessage = { encounterId: value.encounterId, reason: value.reason };
+      this.galeAbortedListeners.forEach((listener) => listener(message));
+    });
+    room.onMessage("gale:sync-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (typeof value.active !== "boolean") return;
+      const message: GaleSyncResultMessage = {
+        active: value.active,
+        ...(value.state && typeof value.state === "object" ? { state: value.state as GaleEncounterStateMessage } : {}),
+      };
+      this.galeSyncListeners.forEach((listener) => listener(message));
     });
     room.onLeave((code, reason) => {
       if (this.room !== room) return;

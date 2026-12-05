@@ -341,6 +341,8 @@ export const CHARACTER_VOICE_PATHS: Record<CharacterVoiceId, string> = {
 
 const LOWHARBOR_WAVES_URL = `${BASE_AUDIO_URL}audio/ambient/lowharbor-waves.mp3`;
 const LOWHARBOR_SEAGULLS_URL = `${BASE_AUDIO_URL}audio/ambient/lowharbor-seagulls.mp3`;
+const LOWHARBOR_BELL_URL = `${BASE_AUDIO_URL}audio/sfx/lowharbor-bell.mp3`;
+const GALE_THUNDER_URL = `${BASE_AUDIO_URL}audio/sfx/gale-thunder.mp3`;
 const LOWHARBOR_WAVE_LEVEL = 0.42;
 const LOWHARBOR_SEAGULL_LEVEL = 0.2;
 const AMBIENT_FADE_MS = 1200;
@@ -366,6 +368,9 @@ export class GameAudioController {
   private lowharborActive = false;
   private wavesAudio: HTMLAudioElement | null = null;
   private seagullsAudio: HTMLAudioElement | null = null;
+  private bellAudio: HTMLAudioElement | null = null;
+  private thunderAudio: HTMLAudioElement | null = null;
+  private lastThunderAt = 0;
   private seagullTimer: number | null = null;
   private readonly ambientFadeTimers = new Map<HTMLAudioElement, number>();
   private ambientFailureReported = false;
@@ -841,6 +846,39 @@ export class GameAudioController {
     this.play("victory");
   }
 
+  // The Lowharbor quest bell. One-shot file playback gated by the SFX setting;
+  // used only by the "Ring Lowharbor's warning bell" story interaction.
+  playLowharborBell(): void {
+    if (!this.enabled || this.disposed || typeof Audio === "undefined") return;
+    if (this.bellAudio === null) {
+      this.bellAudio = new Audio(LOWHARBOR_BELL_URL);
+      this.bellAudio.preload = "auto";
+      this.bellAudio.setAttribute("playsinline", "");
+    }
+    const bell = this.bellAudio;
+    bell.currentTime = 0;
+    bell.volume = Math.min(1, Math.max(0, this.volume));
+    void bell.play().catch((error: unknown) => this.reportFailure(error));
+  }
+
+  // Occasional storm thunder for the Gale Keeper finale. Rate-limited so rapid
+  // lightning flashes never stack overlapping claps.
+  playGaleThunder(): void {
+    if (!this.enabled || this.disposed || typeof Audio === "undefined") return;
+    const now = performance.now();
+    if (now - this.lastThunderAt < 4_000) return;
+    this.lastThunderAt = now;
+    if (this.thunderAudio === null) {
+      this.thunderAudio = new Audio(GALE_THUNDER_URL);
+      this.thunderAudio.preload = "auto";
+      this.thunderAudio.setAttribute("playsinline", "");
+    }
+    const thunder = this.thunderAudio;
+    thunder.currentTime = 0;
+    thunder.volume = Math.min(1, Math.max(0, this.volume * 0.7));
+    void thunder.play().catch((error: unknown) => this.reportFailure(error));
+  }
+
   playContainer(): void {
     this.play("container");
   }
@@ -889,12 +927,14 @@ export class GameAudioController {
     this.play("sprout");
   }
 
-  playCharacterVoice(voiceId: CharacterVoiceId): void {
+  playCharacterVoice(voiceId: CharacterVoiceId, onEnded?: () => void, onProgress?: (currentTime: number, duration: number) => void): void {
     if (!this.enabled || this.disposed || typeof Audio === "undefined") {
+      onEnded?.();
       return;
     }
 
     if (this.activeVoice !== null && !this.activeVoice.audio.ended && !this.activeVoice.audio.paused) {
+      onEnded?.();
       return;
     }
 
@@ -910,11 +950,35 @@ export class GameAudioController {
     audio.currentTime = 0;
     this.activeVoice = { id: voiceId, audio };
 
+    const handleProgress: (() => void) | undefined = onProgress === undefined
+      ? undefined
+      : (): void => {
+          const duration = audio.duration;
+          if (Number.isFinite(duration) && duration > 0) onProgress(audio.currentTime, duration);
+        };
+
+    const cleanup = (): void => {
+      if (handleProgress !== undefined) audio.removeEventListener("timeupdate", handleProgress);
+      if (this.activeVoice?.audio === audio) this.activeVoice = null;
+    };
+
+    if (onEnded !== undefined) {
+      const handleEnded = (): void => {
+        audio.removeEventListener("ended", handleEnded);
+        cleanup();
+        onEnded();
+      };
+      audio.addEventListener("ended", handleEnded);
+    }
+
+    if (handleProgress !== undefined) {
+      audio.addEventListener("timeupdate", handleProgress);
+    }
+
     void audio.play().catch((error: unknown) => {
-      if (this.activeVoice?.audio === audio) {
-        this.activeVoice = null;
-      }
+      cleanup();
       this.reportFailure(error);
+      onEnded?.();
     });
   }
 
@@ -949,7 +1013,7 @@ export class GameAudioController {
     this.clearSeagullTimer();
     this.ambientFadeTimers.forEach((timer) => window.clearInterval(timer));
     this.ambientFadeTimers.clear();
-    for (const audio of [this.wavesAudio, this.seagullsAudio]) {
+    for (const audio of [this.wavesAudio, this.seagullsAudio, this.bellAudio, this.thunderAudio]) {
       if (audio === null) continue;
       audio.onended = null;
       audio.pause();
@@ -957,6 +1021,8 @@ export class GameAudioController {
     }
     this.wavesAudio = null;
     this.seagullsAudio = null;
+    this.bellAudio = null;
+    this.thunderAudio = null;
     if (this.activeVoice !== null) {
       this.activeVoice.audio.pause();
       this.activeVoice = null;

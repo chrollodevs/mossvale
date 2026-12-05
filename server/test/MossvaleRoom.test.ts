@@ -5,6 +5,8 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { test } from "node:test";
 import { MossvaleRoom } from "../src/rooms/MossvaleRoom.js";
 import { COPPER_LADLE_STATION_APPROACHES } from "../../shared/src/multiplayer.js";
+import { WORLD_BOUNDS, getRegionObstacles } from "../../shared/src/worldCollision.js";
+import { GALE_ENCOUNTER_SPAWNS, isBossKind } from "../../shared/src/enemies.js";
 
 test("Mossvale rooms sync validated movement, cap at four, and clean up leavers", async () => {
   const transport = new WebSocketTransport();
@@ -17,19 +19,19 @@ test("Mossvale rooms sync validated movement, cap at four, and clean up leavers"
   const rooms = [];
 
   try {
-    const host = await client.create("mossvale", { name: "Avery", appearanceId: "moss-green" });
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
     rooms.push(host);
-    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "copper-red" });
+    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "clay" });
     rooms.push(guest);
-    const third = await client.joinById(host.roomId, { name: "Jun", appearanceId: "river-blue" });
+    const third = await client.joinById(host.roomId, { name: "Jun", appearanceId: "river" });
     rooms.push(third);
-    const fourth = await client.joinById(host.roomId, { name: "Moss", appearanceId: "heather-violet" });
+    const fourth = await client.joinById(host.roomId, { name: "Moss", appearanceId: "heather" });
     rooms.push(fourth);
 
     await waitFor(() => host.state.players.size === 4 && guest.state.players.size === 4);
     const initialX = host.state.players.get(guest.sessionId)?.x;
     assert.equal(host.state.players.get(guest.sessionId)?.name, "River");
-    assert.equal(host.state.players.get(guest.sessionId)?.appearanceId, "copper-red");
+    assert.equal(host.state.players.get(guest.sessionId)?.appearanceId, "clay");
 
     guest.send("input", { x: 1, y: 0, sprint: false, facing: "east" });
     await waitFor(() => (host.state.players.get(guest.sessionId)?.x ?? initialX) > (initialX ?? 0) + 3);
@@ -51,11 +53,20 @@ test("Mossvale rooms sync validated movement, cap at four, and clean up leavers"
         room.send("copper:claim", { stationId, requestId });
       });
     assert.equal(await claimStation(host, 0, 0), false);
+    // The Copper Ladle deck is walled on the west; enter via the south gap and
+    // approach each station from the west of its prep bay.
+    const deckVia = (target: { readonly x: number; readonly y: number }) => [
+      { x: target.x, y: 650 },
+      { x: target.x, y: 500 },
+      { x: target.x - 70, y: 500 },
+      { x: target.x - 70, y: target.y },
+      { x: target.x, y: target.y },
+    ];
     await Promise.all([
-      moveToStation(host, host.sessionId, COPPER_LADLE_STATION_APPROACHES[0]),
-      moveToStation(guest, guest.sessionId, COPPER_LADLE_STATION_APPROACHES[1]),
-      moveToStation(third, third.sessionId, COPPER_LADLE_STATION_APPROACHES[2]),
-      moveToStation(fourth, fourth.sessionId, COPPER_LADLE_STATION_APPROACHES[3]),
+      moveToStation(host, host.sessionId, COPPER_LADLE_STATION_APPROACHES[0], deckVia(COPPER_LADLE_STATION_APPROACHES[0])),
+      moveToStation(guest, guest.sessionId, COPPER_LADLE_STATION_APPROACHES[1], deckVia(COPPER_LADLE_STATION_APPROACHES[1])),
+      moveToStation(third, third.sessionId, COPPER_LADLE_STATION_APPROACHES[2], deckVia(COPPER_LADLE_STATION_APPROACHES[2])),
+      moveToStation(fourth, fourth.sessionId, COPPER_LADLE_STATION_APPROACHES[3], deckVia(COPPER_LADLE_STATION_APPROACHES[3])),
     ]);
     assert.equal(await claimStation(host, 1, 0), true);
     assert.equal(await claimStation(guest, 2, 0), false);
@@ -167,6 +178,79 @@ test("competitive cook-off broadcasts ready state and restores the match on sync
   }
 });
 
+test("Whispering Hollow is a server-backed region gated by the eastern sign", async () => {
+  // Pure region model: Hollow has its own bounds and (client-authoritative) empty
+  // server obstacle list so valid Hollow movement is not rejected.
+  assert.deepEqual(WORLD_BOUNDS.whispering_hollow, { width: 1280, height: 832 });
+  assert.deepEqual(getRegionObstacles("whispering_hollow"), []);
+
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "moss-green" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1);
+    const hostId = host.sessionId;
+
+    // Far from the eastern sign, the server must reject the Hollow transition and
+    // keep the player in Mossvale (no premature/mismatched region change).
+    const rejected = await travelTo(host, 1, "whispering_hollow");
+    assert.equal(rejected.accepted, false);
+    assert.equal(host.state.players.get(hostId)?.region, "mossvale");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("multiplayer shares authoritative enemies and doubles ordinary population", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    const base = await waitSnapshot(host, (snapshot) => snapshot.enemies.length === 8);
+    assert.equal(base.enemies.length, 8, "solo population is the base set");
+
+    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "clay" });
+    rooms.push(guest);
+    const [hostSnap, guestSnap] = await Promise.all([
+      waitSnapshot(host, (snapshot) => snapshot.enemies.length === 16),
+      waitSnapshot(guest, (snapshot) => snapshot.enemies.length === 16),
+    ]);
+    // Both clients render the same authoritative enemy ids (no client copies).
+    assert.deepEqual(
+      hostSnap.enemies.map((enemy) => enemy.id).sort(),
+      guestSnap.enemies.map((enemy) => enemy.id).sort(),
+    );
+
+    // A far, out-of-range attack is rejected server-side; shared HP is unchanged.
+    const target = hostSnap.enemies[0]!;
+    const before = target.hp;
+    const next = nextSnapshot(host);
+    host.send("combat:enemy-attack", { enemyId: target.id, ability: false });
+    const after = await next;
+    assert.equal(after.enemies.find((enemy) => enemy.id === target.id)?.hp, before);
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
 function waitFor(assertion: () => boolean, timeoutMs = 1500): Promise<void> {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -187,7 +271,9 @@ async function moveToStation(
   room: Awaited<ReturnType<Client["create"]>>,
   sessionId: string,
   target: { readonly x: number; readonly y: number },
+  via: readonly { readonly x: number; readonly y: number }[] = [],
 ): Promise<void> {
+  for (const waypoint of via) await moveToStation(room, sessionId, waypoint);
   for (let tick = 0; tick < 160; tick++) {
     const player = room.state.players.get(sessionId);
     assert.ok(player !== undefined);
@@ -222,6 +308,29 @@ async function moveVia(
   for (const waypoint of waypoints) await moveToStation(room, sessionId, waypoint);
 }
 
+function travelTo(
+  room: Awaited<ReturnType<Client["create"]>>,
+  requestId: number,
+  destination: "mossvale" | "lowharbor" | "whispering_hollow",
+): Promise<{ accepted: boolean; region?: string; x?: number; y?: number }> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Region travel timed out.")), 1_500);
+    room.onMessage("region:travel-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const value = payload as Record<string, unknown>;
+      if (value.requestId !== requestId) return;
+      clearTimeout(timeout);
+      resolve({
+        accepted: value.accepted === true,
+        ...(typeof value.region === "string" ? { region: value.region } : {}),
+        ...(typeof value.x === "number" ? { x: value.x } : {}),
+        ...(typeof value.y === "number" ? { y: value.y } : {}),
+      });
+    });
+    room.send("region:travel", { requestId, destination });
+  });
+}
+
 function claimStation(
   room: Awaited<ReturnType<Client["create"]>>,
   requestId: number,
@@ -252,3 +361,76 @@ function waitForMessage<T>(
     });
   });
 }
+
+type SnapshotEnemy = { readonly id: string; readonly hp: number };
+type EnemySnapshot = { readonly region: string; readonly enemies: readonly SnapshotEnemy[] };
+
+function waitSnapshot(
+  room: Awaited<ReturnType<Client["create"]>>,
+  predicate: (snapshot: EnemySnapshot) => boolean,
+  timeoutMs = 2000,
+): Promise<EnemySnapshot> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Enemy snapshot timed out.")), timeoutMs);
+    room.onMessage("enemy:snapshot", (payload: unknown) => {
+      const snapshot = payload as EnemySnapshot;
+      if (!predicate(snapshot)) return;
+      clearTimeout(timeout);
+      resolve(snapshot);
+    });
+  });
+}
+
+function nextSnapshot(
+  room: Awaited<ReturnType<Client["create"]>>,
+  timeoutMs = 1500,
+): Promise<EnemySnapshot> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Next enemy snapshot timed out.")), timeoutMs);
+    room.onMessage("enemy:snapshot", (payload: unknown) => {
+      clearTimeout(timeout);
+      resolve(payload as EnemySnapshot);
+    });
+  });
+}
+
+test("Gale Keeper finale composition is one boss plus seven distinct supports", () => {
+  assert.equal(GALE_ENCOUNTER_SPAWNS.length, 8, "eight hostiles total");
+  const bosses = GALE_ENCOUNTER_SPAWNS.filter((spawn) => isBossKind(spawn.kind));
+  assert.equal(bosses.length, 1, "exactly one shared boss");
+  assert.equal(bosses[0]!.id, "gale-keeper-replay");
+  const counts = new Map<string, number>();
+  for (const spawn of GALE_ENCOUNTER_SPAWNS) {
+    if (isBossKind(spawn.kind)) continue;
+    counts.set(spawn.kind, (counts.get(spawn.kind) ?? 0) + 1);
+  }
+  assert.equal(counts.get("echo_skirmisher"), 3);
+  assert.equal(counts.get("cave_bat"), 2);
+  assert.equal(counts.get("echo_archivist"), 1);
+  assert.equal(counts.get("echo_guardian"), 1);
+});
+
+test("gale:start is rejected away from the Stormspire portal", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    const base = await waitSnapshot(host, (snapshot) => snapshot.enemies.length === 8);
+    // The host is in Mossvale, far from the Lowharbor portal: the start is a no-op.
+    host.send("gale:start", {});
+    const after = await nextSnapshot(host);
+    assert.equal(after.enemies.length, base.enemies.length, "no encounter enemies spawned");
+    assert.equal(host.state.players.get(host.sessionId)?.region, "mossvale");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
