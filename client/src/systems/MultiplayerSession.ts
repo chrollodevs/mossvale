@@ -273,7 +273,12 @@ export class MultiplayerSession {
 
   private publishPlayers(state: MossvaleRoomSnapshot): void {
     const players: ConnectedPlayer[] = [];
-    state.players.forEach((player, sessionId) => players.push({ sessionId, state: player }));
+    const playersMap = state.players as Map<string, NetworkPlayerSnapshot> | Record<string, NetworkPlayerSnapshot>;
+    if (playersMap instanceof Map) {
+      playersMap.forEach((player, sessionId) => players.push({ sessionId, state: player }));
+    } else if (playersMap && typeof playersMap === "object") {
+      Object.entries(playersMap).forEach(([sessionId, player]) => players.push({ sessionId, state: player }));
+    }
     this.players = players;
     this.onPlayersChanged(players, this.ownSessionId ?? "");
     this.playerListeners.forEach((listener) => listener(players, this.ownSessionId ?? ""));
