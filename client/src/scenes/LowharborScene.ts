@@ -21,6 +21,7 @@ import { registerItemIcons } from "../ui/ItemIconRegistry";
 import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
 import type { PvpImpactEvent } from "../../../shared/src/multiplayer.js";
+import { lowharborWaterObstacles } from "../../../shared/src/worldCollision.js";
 import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
 import { WEAPON_DEFINITIONS, type WeaponId } from "../systems/WeaponDefinitions";
 
@@ -297,26 +298,26 @@ export class LowharborScene extends Phaser.Scene {
     target(315, 545, "Speak with Mara, Lowharbor's bellkeeper", () => this.talkToMara());
     target(390, 443, "Listen to the silent harbor bell", () => {
       this.launchData.hud.showDialogue("The silent harbor bell", [
-        "Its lip is cracked, and the clapper is gone. Salt has gathered in the hollow where the note should begin.",
+        "Its lip is cracked and the clapper is gone. Salt has filled the hollow where the note should start.",
         "The tide keeps time anyway, moving the bell rope with each breath of wind.",
       ], () => this.record("heard-lowharbor-bell"));
     }, () => !story.hasEvent("heard-lowharbor-bell"));
     target(424, 448, "Read the harbor charter beside the bell", () => {
       this.launchData.hud.showDialogue("The harbor charter", [
-        "The weathered charter asks every keeper to ring before a squall. No one wrote that the bell commands the sea—only that neighbors should warn one another.",
+        "The old charter tells every keeper to ring before a squall. It never says the bell controls the sea—only that neighbors should warn each other.",
         "A brass rubbing in the margin shows the missing clapper hanging from the north breakwater.",
       ], () => this.record("read-lowharbor-charter"));
     }, () => story.hasEvent("heard-lowharbor-bell") && !story.hasEvent("read-lowharbor-charter"));
     target(670, 160, "Recover the bell's bronze clapper", () => {
       this.launchData.hud.showDialogue("The clapper in the tide pool", [
-        "The guardian's brine crust breaks away from the bronze clapper. It is heavy, but its striker is still smooth from years of use.",
+        "The guardian's brine crust breaks away from the bronze clapper. It's heavy, but its striker is still smooth from years of use.",
         "Mara will know how to fit it back into the bell without cracking the old lip.",
       ], () => this.record("recovered-lowharbor-clapper"));
     }, () => story.hasEvent("defeated-breakwater-guardian") && !story.hasEvent("recovered-lowharbor-clapper"));
     target(390, 443, "Ring Lowharbor's warning bell", () => {
       this.launchData.hud.showDialogue("A shared warning", [
-        "Mara hooks the clapper you recovered back into place and pulls the rope. The clear note rolls over the water.",
-        "A pale answer flashes from the salt orchard, where the old beacon has stood dark for years.",
+        "Mara hooks the clapper you found back into place and pulls the rope. The clear note rolls over the water.",
+        "A pale answer flashes from the salt orchard, where the old beacon has been dark for years.",
       ], () => {
         this.bellClapper.setVisible(true);
         this.tweens.add({
@@ -338,14 +339,14 @@ export class LowharborScene extends Phaser.Scene {
     target(1080, 400, "Speak with Rill, the glasskeeper", () => this.talkToRill());
     target(1100, 320, "Inspect the singing glass", () => {
       this.launchData.hud.showDialogue("A note in the salt glass", [
-        "The lens hums three notes when the wind crosses its chipped edge. They are the same intervals sketched beside the harbor charter.",
+        "The lens hums three notes when wind crosses its chipped edge. They match the intervals sketched beside the harbor charter.",
         "Rill says the old glasshouse furnace has a guardian that wakes whenever anyone touches the lens.",
       ], () => this.record("found-singing-glass"));
     }, () => story.hasEvent("rang-lowharbor-bell") && !story.hasEvent("found-singing-glass"));
     target(790, 356, "Set the windglass lens in the harbor beacon", () => {
       this.launchData.hud.showDialogue("The beacon's eye", [
         "Rill seats the lens in the beacon. The three notes settle into a single steady glow, bright enough to reach the old tide stair.",
-        "The glass has not changed the weather. It has made the coast visible to itself again.",
+        "The glass hasn't changed the weather. It's made the coast visible to itself again.",
       ], () => {
         this.record("restored-windglass-lens");
         this.tweens.add({ targets: this.singingLens, x: 750, y: 188, scale: 1.5, alpha: 0, duration: 420, ease: "Sine.easeIn" });
@@ -374,7 +375,7 @@ export class LowharborScene extends Phaser.Scene {
     }, () => story.hasEvent("entered-drowned-archive") && !story.hasEvent("read-drowned-archive"));
     target(1090, 900, "Open the stair to Stormspire", () => {
       this.launchData.hud.showDialogue("The Stormspire stair", [
-        "Mara and Rill take opposite sides of the old rope. Together they open the gate, choosing to meet the trapped storm as neighbors rather than heirs to an argument.",
+        "Mara and Rill take opposite sides of the old rope. Together they open the gate, choosing to meet the trapped storm as neighbors instead of heirs to an argument.",
       ], () => this.record("opened-stormspire"));
     }, () => story.hasEvent("reconciled-twin-keepers") && !story.hasEvent("opened-stormspire"));
     target(1146, 900, "Ring the Dawn Chime", () => {
@@ -397,7 +398,7 @@ export class LowharborScene extends Phaser.Scene {
     target(365, 438, "Return Mallow's compass", () => {
       this.launchData.hud.showDialogue("Mallow's northern route", [
         "Mallow celebrates, studies the needle, then turns the map the right way up. The line points north beyond the haze—toward a scatter of small islands.",
-        "He promises to chart it properly once he has dried the map. He has not yet noticed the map is upside down again.",
+        "He promises to chart it properly once he's dried the map. He hasn't noticed the map is upside down again.",
       ], () => this.record("returned-mallow-compass"));
     }, () => story.hasEvent("found-mallow-compass") && !story.hasEvent("returned-mallow-compass"));
     target(LOWHARBOR_BUS_STOP.x + 42, LOWHARBOR_BUS_STOP.y, "Board the Public Bus to Mossvale", () => this.leave());
@@ -411,9 +412,9 @@ export class LowharborScene extends Phaser.Scene {
           "Our beacon used to carry the note all the way to the orchard. If you have a little time, help us hear what the coast is trying to say.",
         ]
       : story.hasEvent("read-drowned-archive")
-        ? ["The archive does not choose between our families. It asks us to keep the warning together.", "Rill and I will meet you at Stormspire."]
+        ? ["The archive doesn't choose between our families. It asks us to keep the warning together.", "Rill and I will meet you at Stormspire."]
         : story.hasEvent("rang-lowharbor-bell")
-          ? ["The beacon answered from the salt orchard. Rill keeps the glasshouse key; he has never trusted my version of the old storm story."]
+          ? ["The beacon answered from the salt orchard. Rill keeps the glasshouse key; he's never trusted my version of the old storm story."]
           : ["The clapper hangs on the north breakwater. Once the guardian leaves, we can ring the warning again."];
     this.launchData.hud.showDialogue("Mara · Bellkeeper", lines, () => {
       if (!story.hasEvent("met-lowharbor-keeper")) this.record("met-lowharbor-keeper");
@@ -448,7 +449,7 @@ export class LowharborScene extends Phaser.Scene {
     if (!story.hasEvent("met-mallow-compass")) {
       this.launchData.hud.showDialogue("Mallow · Courier", [
         "Mallow, courier, cartographer, and recent owner of one extremely wet map. I dropped my brass compass near the tide stair.",
-        "It points north. Unless it's upside down. Either way, it is important to my work and I would be thrilled to see it again.",
+        "It points north. Unless it's upside down. Either way, it's important to my work and I'd be thrilled to see it again.",
       ], () => this.record("met-mallow-compass"));
     } else if (story.hasEvent("found-mallow-compass") && !story.hasEvent("returned-mallow-compass")) {
       this.launchData.hud.showDialogue("Mallow · Courier", [
@@ -969,19 +970,10 @@ export class LowharborScene extends Phaser.Scene {
   }
 
   private addWaterCollisions(group: Phaser.Physics.Arcade.StaticGroup): void {
-    for (let y = 0; y < WORLD_HEIGHT; y += TILE_SIZE) {
-      let runStart = -1;
-      for (let x = 0; x <= WORLD_WIDTH; x += TILE_SIZE) {
-        const inWater = x < WORLD_WIDTH && this.isWaterAt(x + TILE_SIZE / 2, y + TILE_SIZE / 2);
-        // Only the actual center deck is walkable. The previous wide box also
-        // exempted water beneath the side rails, letting players step off into the sea.
-        const onDock = x < WORLD_WIDTH && x < 406 && x + TILE_SIZE > 366 && y + TILE_SIZE > 104 && y < 232;
-        if (inWater && !onDock && runStart < 0) runStart = x;
-        if ((!inWater || onDock) && runStart >= 0) {
-          this.addBlocker(group, (runStart + x) / 2, y + TILE_SIZE / 2, x - runStart, TILE_SIZE);
-          runStart = -1;
-        }
-      }
+    // Consume the shared, presentation-independent sea geometry so the client
+    // and the authoritative server block exactly the same water tiles.
+    for (const obstacle of lowharborWaterObstacles()) {
+      this.addBlocker(group, obstacle.x, obstacle.y, obstacle.width, obstacle.height);
     }
   }
 

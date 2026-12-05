@@ -1,6 +1,7 @@
 import { Client, Room } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import type { PlayerFacing } from "../../../shared/src/multiplayer.js";
+import { getRegionObstacles, PLAYER_BODY, type AABB, type Region } from "../../../shared/src/worldCollision.js";
 import { isPvpWeaponId, isInPvpAttack, knockbackVelocity, PVP_WEAPON_RULES } from "./PvpRules.js";
 
 const MOSSVALE_BOUNDS = { width: 2880, height: 2080 };
@@ -22,6 +23,16 @@ const COPPER_LADLE_STATIONS = [
   { id: 2, x: 1360, y: 507 }, { id: 3, x: 1600, y: 507 },
 ] as const;
 const COPPER_LADLE_CLAIM_RANGE = 88;
+
+// Authoritative collision geometry, computed once from the shared module.
+const REGION_COLLISION: Readonly<Record<Region, readonly AABB[]>> = {
+  mossvale: getRegionObstacles("mossvale"),
+  lowharbor: getRegionObstacles("lowharbor"),
+};
+
+function regionOf(value: string): Region {
+  return value === "lowharbor" ? "lowharbor" : "mossvale";
+}
 
 type Region = "mossvale" | "lowharbor";
 interface PlayerInputMessage { x: number; y: number; sprint: boolean; facing: PlayerFacing }
@@ -345,8 +356,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       const knockback = this.knockbacks.get(sessionId);
       if (knockback !== undefined) {
         if (now < knockback.until) {
-          player.x = Math.max(8, Math.min(bounds.width - 8, player.x + knockback.vx * dt));
-          player.y = Math.max(8, Math.min(bounds.height - 8, player.y + knockback.vy * dt));
+          this.moveWithCollision(player, knockback.vx * dt, knockback.vy * dt, bounds);
           player.moving = true;
           continue;
         }
@@ -362,8 +372,73 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       const length = Math.hypot(input.x, input.y);
       if (length === 0) continue;
       const speed = input.sprint ? SPRINT_SPEED : WALK_SPEED;
-      player.x = Math.max(8, Math.min(bounds.width - 8, player.x + (input.x / length) * speed * dt));
-      player.y = Math.max(8, Math.min(bounds.height - 8, player.y + (input.y / length) * speed * dt));
+      this.moveWithCollision(
+        player,
+        (input.x / length) * speed * dt,
+        (input.y / length) * speed * dt,
+        bounds,
+      );
     }
+  }
+
+  // Axis-separated AABB resolution: move along X, then Y, clamping against each
+  // overlapping obstacle so the player slides along edges instead of stopping or
+  // tunnelling. Uses the same geometry and player body metrics as the client.
+  private moveWithCollision(
+    player: MossvalePlayer,
+    dx: number,
+    dy: number,
+    bounds: { readonly width: number; readonly height: number },
+  ): void {
+    if (dx !== 0) this.resolveAxis(player, dx, true, bounds);
+    if (dy !== 0) this.resolveAxis(player, dy, false, bounds);
+  }
+
+  private resolveAxis(
+    player: MossvalePlayer,
+    delta: number,
+    isHorizontal: boolean,
+    bounds: { readonly width: number; readonly height: number },
+  ): void {
+    const halfWidth = PLAYER_BODY.halfWidth;
+    const halfHeight = PLAYER_BODY.halfHeight;
+    const offsetY = PLAYER_BODY.centerOffsetY;
+    const obstacles = REGION_COLLISION[regionOf(player.region)];
+
+    if (isHorizontal) {
+      let nextX = Math.max(halfWidth, Math.min(bounds.width - halfWidth, player.x + delta));
+      const centerY = player.y + offsetY;
+      for (const obstacle of obstacles) {
+        const minX = obstacle.x - obstacle.width / 2;
+        const maxX = obstacle.x + obstacle.width / 2;
+        const minY = obstacle.y - obstacle.height / 2;
+        const maxY = obstacle.y + obstacle.height / 2;
+        if (centerY + halfHeight <= minY || centerY - halfHeight >= maxY) continue;
+        if (nextX + halfWidth <= minX || nextX - halfWidth >= maxX) continue;
+        nextX = delta > 0
+          ? Math.min(nextX, minX - halfWidth)
+          : Math.max(nextX, maxX + halfWidth);
+      }
+      player.x = nextX;
+      return;
+    }
+
+    let nextY = Math.max(
+      halfHeight - offsetY,
+      Math.min(bounds.height - halfHeight - offsetY, player.y + delta),
+    );
+    const centerX = player.x;
+    for (const obstacle of obstacles) {
+      const minX = obstacle.x - obstacle.width / 2;
+      const maxX = obstacle.x + obstacle.width / 2;
+      const minY = obstacle.y - obstacle.height / 2;
+      const maxY = obstacle.y + obstacle.height / 2;
+      if (centerX + halfWidth <= minX || centerX - halfWidth >= maxX) continue;
+      if (nextY + offsetY + halfHeight <= minY || nextY + offsetY - halfHeight >= maxY) continue;
+      nextY = delta > 0
+        ? Math.min(nextY, minY - offsetY - halfHeight)
+        : Math.max(nextY, maxY - offsetY + halfHeight);
+    }
+    player.y = nextY;
   }
 }

@@ -5,6 +5,7 @@ import { EnvironmentMotion } from "../systems/EnvironmentMotion";
 import type { GatherableResource } from "../systems/GatheringSystem";
 import { createPackBuildingTextures } from "./BuildingComposer";
 import { createMossvaleTextures, createPixelTexture } from "./pixelArt";
+import { mossvaleRiverObstacles } from "../../../shared/src/worldCollision.js";
 
 const TILE_SIZE = 16;
 const GROUND_CELL_SIZE = 4;
@@ -796,27 +797,10 @@ function addRiverCollision(
   scene: Phaser.Scene,
   blockers: Phaser.Physics.Arcade.StaticGroup,
 ): void {
-  for (let row = 0; row < MAP_ROWS; row += 1) {
-    const y = row * TILE_SIZE + TILE_SIZE / 2;
-    let runStart: number | null = null;
-
-    for (let column = 0; column <= MAP_COLUMNS; column += 1) {
-      const x = column * TILE_SIZE + TILE_SIZE / 2;
-      const blocked =
-        column < MAP_COLUMNS &&
-        Math.abs(x - riverCenterAt(y)) < 46 &&
-        !isBridgeTile(x, y);
-
-      if (blocked && runStart === null) {
-        runStart = column;
-      } else if (!blocked && runStart !== null) {
-        const runEnd = column - 1;
-        const width = (runEnd - runStart + 1) * TILE_SIZE;
-        const centerX = ((runStart + runEnd + 1) * TILE_SIZE) / 2;
-        addObstacle(scene, blockers, centerX, y, width, TILE_SIZE);
-        runStart = null;
-      }
-    }
+  // Consume the shared, presentation-independent river geometry so the client
+  // and the authoritative server block exactly the same tiles.
+  for (const obstacle of mossvaleRiverObstacles()) {
+    addObstacle(scene, blockers, obstacle.x, obstacle.y, obstacle.width, obstacle.height);
   }
 }
 
