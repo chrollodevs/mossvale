@@ -276,8 +276,8 @@ export class MultiplayerSession {
     type PlayerCollection =
       | { readonly forEach: (callback: (player: NetworkPlayerSnapshot, sessionId: string) => void) => void }
       | Record<string, NetworkPlayerSnapshot>;
-    const playersMap = state.players as unknown as PlayerCollection;
-    if (typeof (playersMap as { forEach?: unknown }).forEach === "function") {
+    const playersMap = state.players as unknown as PlayerCollection | undefined;
+    if (playersMap && typeof (playersMap as { forEach?: unknown }).forEach === "function") {
       // Colyseus decodes room state into a MapSchema whose entries live in an
       // internal, non-enumerable map, so Object.entries() yields internal
       // fields ($items, journal, …) instead of players. Both MapSchema and a
