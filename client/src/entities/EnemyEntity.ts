@@ -3,6 +3,11 @@ import Phaser from "phaser";
 import { computeKnockbackVelocity } from "../systems/CombatMath";
 import { getNecromancerPatternCount, getNecromancerPhase, getNecromancerPhaseTitle, type NecromancerPhase } from "../systems/BossProgression";
 import { PixelParticleSystem } from "../systems/PixelParticleSystem";
+import {
+  ECHO_WARDEN_PULSE_BASE_RADIUS,
+  ECHO_WARDEN_PULSE_TEXTURE_KEY,
+  ensureEchoWardenPulseTexture,
+} from "../world/pixelArt";
 import { ENEMY_ARCHETYPES, type EnemyArchetype } from "./EnemyArchetypes";
 import type { EnemySpawnPoint } from "../world/MossvaleWorld";
 
@@ -1033,15 +1038,27 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
       });
     } else if (this.attackPatternIndex === 2) {
       // A short outward pulse is strongest nearby; the tell is a fixed radius around the boss.
-      const wave = this.scene.add.circle(this.x, this.y - 7, 12, 0x8ce9d9, 0.2)
-        .setStrokeStyle(8, 0xc5fff5, 0.8).setDepth(this.y + 10);
+      // Original Mossvale ring asset (technique inspired by pixelfx frost-nova, not its look).
+      ensureEchoWardenPulseTexture(this.scene);
+      const wave = this.scene.add.image(this.x, this.y - 7, ECHO_WARDEN_PULSE_TEXTURE_KEY)
+        .setDepth(this.y + 10)
+        .setScale(12 / ECHO_WARDEN_PULSE_BASE_RADIUS);
       this.activeAttackEffects.add(wave);
+      // Sparse crystalline motes at the leading edge (restrained, pooled).
+      PixelParticleSystem.for(this.scene).emit({
+        x: this.x, y: this.y - 7, color: 0x8ce9d9, count: 10,
+        speedMin: 30, speedMax: 78, lifeMinMs: 260, lifeMaxMs: 470,
+        sizeMin: 1, sizeMax: 2, alpha: 0.8, gravity: 0, drag: 2.2, depth: this.y + 11,
+      });
       let hit = false;
-      this.scene.tweens.add({ targets: wave, radius: 116, alpha: 0, duration: 580,
+      const pulse = { r: 12 };
+      this.scene.tweens.add({ targets: pulse, r: 116, duration: 580,
         onUpdate: () => {
+          wave.setScale(pulse.r / ECHO_WARDEN_PULSE_BASE_RADIUS);
+          wave.setAlpha(1 - 0.8 * ((pulse.r - 12) / 104));
           if (hit) return;
           const distance = Phaser.Math.Distance.Between(this.x, this.y, player.x, player.y);
-          if (distance <= wave.radius + 15 && distance >= wave.radius - 20) {
+          if (distance <= pulse.r + 15 && distance >= pulse.r - 20) {
             hit = true;
             onAttackPlayer(Math.round(this.archetype.damage * 0.82), { x: this.x, y: this.y });
           }

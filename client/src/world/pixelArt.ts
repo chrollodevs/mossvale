@@ -149,6 +149,171 @@ function drawTreeCanopy(
   }
 }
 
+// Deterministic 2D hash in [0,1) used for stable per-pixel leaf texture.
+function hash2(x: number, y: number): number {
+  let h = (x | 0) * 374761393 + (y | 0) * 668265263;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967296;
+}
+
+// Hero oak canopy: a broad, irregular crown built from overlapping leaf clumps
+// with 6 harmonious shades, top-left lighting, deep interior shadow and leaf
+// detail. Rendered once into a shared 112x104 texture (see createMossvaleTextures).
+function drawOakCanopyLarge(context: CanvasRenderingContext2D): void {
+  const width = 112;
+  const height = 104;
+  // 0 deep shadow .. 5 highlight; keeps Mossvale oak identity, top-left lit.
+  const palette = [
+    "#2c4f34",
+    "#365c3b",
+    "#4b7846",
+    "#67904e",
+    "#8ba95e",
+    "#a7c26a",
+  ] as const;
+
+  // Overlapping clumps (cx, cy, r) form a wide, asymmetric mass. The bottom is
+  // kept clear of foliage so the trunk stays grounded and visible.
+  const clumps: readonly (readonly [number, number, number])[] = [
+    [56, 26, 28],
+    [34, 40, 24],
+    [80, 38, 24],
+    [24, 56, 20],
+    [90, 54, 20],
+    [44, 64, 22],
+    [70, 66, 22],
+    [56, 50, 32],
+    [20, 36, 14],
+    [96, 34, 14],
+    [56, 12, 16],
+  ];
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      let inside = false;
+      for (const [cx, cy, r] of clumps) {
+        const dx = x - cx;
+        const dy = y - cy;
+        // Leafy fringe: perturb the radius per pixel so the edge is not smooth.
+        const edge = (hash2(x, y) - 0.5) * 2.4;
+        if (dx * dx + dy * dy <= (r + edge) * (r + edge)) {
+          inside = true;
+          break;
+        }
+      }
+      if (!inside) {
+        continue;
+      }
+
+      // Top-left lighting: lighter toward the upper-left, darker lower-right.
+      let lum = 0.52 + (56 - x) * 0.006 + (30 - y) * 0.01;
+      // Deep interior shadow pocket in the lower-center of the crown.
+      if (y > 60 && Math.abs(x - 56) < 28) {
+        lum -= 0.24;
+      }
+      // Fine leaf-cluster texture.
+      lum += (hash2(x + 7, y + 13) - 0.5) * 0.12;
+
+      let index = Math.floor(lum * palette.length);
+      if (index < 0) index = 0;
+      if (index > palette.length - 1) index = palette.length - 1;
+      context.fillStyle = palette[index] ?? palette[0] ?? "#000000";
+      context.fillRect(x, y, 1, 1);
+    }
+  }
+
+  // Recognizable leaf clusters: small lit "V" marks in the upper-left.
+  const leafLit: readonly (readonly [number, number])[] = [
+    [30, 30],
+    [42, 22],
+    [50, 34],
+    [38, 46],
+    [26, 48],
+    [58, 20],
+    [46, 54],
+  ];
+  context.fillStyle = palette[5] ?? "#a7c26a";
+  for (const [x, y] of leafLit) {
+    context.fillRect(x, y, 1, 2);
+    context.fillRect(x - 1, y + 1, 1, 1);
+    context.fillRect(x + 1, y + 1, 1, 1);
+  }
+  // A few mid-tone leaf clusters for body.
+  context.fillStyle = palette[4] ?? "#8ba95e";
+  for (const [x, y] of [
+    [64, 40],
+    [72, 50],
+    [34, 60],
+    [78, 30],
+  ] as const) {
+    context.fillRect(x, y, 2, 1);
+    context.fillRect(x + 1, y - 1, 1, 1);
+  }
+  // Dark leaf gaps deep in the lower canopy.
+  context.fillStyle = palette[0] ?? "#2c4f34";
+  for (const [x, y] of [
+    [50, 72],
+    [62, 70],
+    [44, 68],
+    [68, 74],
+  ] as const) {
+    context.fillRect(x, y, 2, 2);
+  }
+
+  // Branches reaching down into the transparent margin, connecting to the trunk.
+  context.fillStyle = "#5b4935";
+  context.fillRect(54, 86, 3, 16);
+  context.fillRect(40, 84, 2, 14);
+  context.fillRect(41, 83, 6, 2);
+  context.fillRect(70, 82, 2, 16);
+  context.fillRect(64, 82, 7, 2);
+  context.fillStyle = "#76513a";
+  context.fillRect(55, 88, 1, 12);
+  context.fillRect(71, 84, 1, 12);
+}
+
+// Hero oak base: a wide, mature trunk with bark shading, visible branches and a
+// natural root flare, grounded by a soft shadow. Shared 96x120 texture.
+function drawOakTreeBase(context: CanvasRenderingContext2D): void {
+  // Ground shadow.
+  context.fillStyle = "rgba(34, 51, 36, 0.24)";
+  context.fillRect(18, 104, 60, 6);
+  context.fillRect(26, 110, 44, 4);
+  context.fillRect(34, 114, 28, 3);
+
+  // Root flare.
+  context.fillStyle = "#44392e";
+  context.fillRect(30, 98, 36, 14);
+  context.fillRect(26, 108, 44, 6);
+  context.fillStyle = "#5b4935";
+  context.fillRect(28, 110, 10, 4);
+  context.fillRect(58, 110, 10, 4);
+
+  // Trunk with bark shading (light from the top-left).
+  context.fillStyle = "#76513a";
+  context.fillRect(37, 58, 22, 46);
+  context.fillStyle = "#9a6b45";
+  context.fillRect(40, 60, 5, 42);
+  context.fillStyle = "#5b4935";
+  context.fillRect(54, 60, 5, 44);
+  // Bark notches.
+  context.fillStyle = "#684238";
+  context.fillRect(45, 72, 3, 2);
+  context.fillRect(48, 86, 4, 2);
+  context.fillRect(44, 94, 3, 2);
+
+  // Branches rising from the trunk into the canopy.
+  context.fillStyle = "#5b4935";
+  context.fillRect(44, 44, 3, 18);
+  context.fillRect(30, 40, 16, 3);
+  context.fillRect(50, 40, 3, 16);
+  context.fillRect(52, 38, 16, 3);
+  context.fillStyle = "#76513a";
+  context.fillRect(45, 46, 1, 12);
+  context.fillRect(53, 42, 1, 10);
+}
+
 function drawCottage(context: CanvasRenderingContext2D): void {
   context.fillStyle = "rgba(39, 48, 36, 0.32)";
   context.fillRect(12, 124, 152, 9);
@@ -544,8 +709,85 @@ function drawReeds(context: CanvasRenderingContext2D): void {
   context.fillRect(28, 18, 3, 1);
 }
 
+export const ECHO_WARDEN_PULSE_TEXTURE_KEY = "echo-warden-pulse-ring";
+// Base (design) outer radius of the ring in the texture; the sprite is scaled by
+// currentRadius / ECHO_WARDEN_PULSE_BASE_RADIUS to follow the real hit radius.
+export const ECHO_WARDEN_PULSE_BASE_RADIUS = 64;
+
+// Original Mossvale expanding energy ring for the Echo Warden outward pulse.
+// Technique (not appearance) inspired by pixelfx ice/frost-nova: an eased
+// expanding band with a tapering, dithered edge and sparse crystalline detail.
+// Palette is Echoing-Depths teal with a cream outline to match Mossvale sprites;
+// glow is a faint baked halo, not an additive light buffer.
+function drawEchoWardenPulseRing(context: CanvasRenderingContext2D): void {
+  const size = 160;
+  const cx = size / 2;
+  const cy = size / 2;
+  const R = ECHO_WARDEN_PULSE_BASE_RADIUS;
+  const cream = "#e8e5d3";
+  const deep = "#2b6f78";
+  const mid = "#46a89f";
+  const light = "#8ce9d9";
+  const bright = "#d2fff6";
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      const d = Math.hypot(dx, dy);
+
+      // Faint baked halo just outside the silhouette (restrained, no additive).
+      if (d > R + 1 && d <= R + 4) {
+        context.fillStyle = "rgba(140, 233, 217, 0.10)";
+        context.fillRect(x, y, 1, 1);
+        continue;
+      }
+      if (d > R || d < R - 7) {
+        // Inner crystalline ticks pointing inward at a few angles.
+        if (d >= R - 11 && d < R - 7) {
+          const angle = Math.atan2(dy, dx);
+          const spoke = Math.abs(Math.sin(angle * 6)) < 0.18;
+          if (spoke) {
+            context.fillStyle = bright;
+            context.fillRect(x, y, 1, 1);
+          }
+        }
+        continue;
+      }
+
+      // Ring body: cream outer edge, bright rim, then cooling teal inward.
+      let color = mid;
+      if (d > R - 1.4) color = cream;
+      else if (d > R - 2.6) color = bright;
+      else if (d > R - 4) color = light;
+      else if (d > R - 5.5) color = mid;
+      else color = deep;
+      context.fillStyle = color;
+      context.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+/** Create the shared Echo Warden pulse ring texture once per scene, if needed. */
+export function ensureEchoWardenPulseTexture(scene: Phaser.Scene): void {
+  if (scene.textures.exists(ECHO_WARDEN_PULSE_TEXTURE_KEY)) {
+    return;
+  }
+  createPixelTexture(scene, ECHO_WARDEN_PULSE_TEXTURE_KEY, 160, 160, (context) => {
+    drawEchoWardenPulseRing(context);
+  });
+}
+
 export function createMossvaleTextures(scene: Phaser.Scene): void {
-  (["oak", "pine", "blossom"] as const).forEach((kind) => {
+  // Hero oak uses larger, redrawn textures; pine and blossom keep their existing
+  // look and dimensions for now.
+  createPixelTexture(scene, "mossvale-tree-oak-base", 96, 120, (context) => {
+    drawOakTreeBase(context);
+  });
+  createPixelTexture(scene, "mossvale-tree-oak-canopy", 112, 104, (context) => {
+    drawOakCanopyLarge(context);
+  });
+  (["pine", "blossom"] as const).forEach((kind) => {
     createPixelTexture(scene, `mossvale-tree-${kind}-base`, 64, 80, (context) => {
       drawTreeBase(context);
     });
