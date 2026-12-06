@@ -9,6 +9,46 @@ import { craftRecipe } from "../client/src/systems/CraftingSystem.ts";
 import { ENEMY_ARCHETYPES } from "../client/src/entities/EnemyArchetypes.ts";
 import { Inventory } from "../client/src/systems/Inventory.ts";
 import { getWeaponDefinition } from "../client/src/systems/WeaponDefinitions.ts";
+import {
+  purchaseTailorOffer,
+  JESSIE_TAILOR_OFFERS,
+  CurrencyWallet,
+} from "../client/src/systems/EconomySystem.ts";
+import { PLAYER_APPEARANCES } from "../client/src/systems/CharacterProfile.ts";
+
+test("new Jessie coat colors are purchasable once and become owned", () => {
+  // Every new color has a distinct palette and a shop offer.
+  for (const id of ["black", "forest_green", "burgundy", "midnight_blue"] as const) {
+    assert.ok(id in PLAYER_APPEARANCES, `${id} palette exists`);
+    assert.ok(
+      JESSIE_TAILOR_OFFERS.some((offer) => offer.kind === "coat" && offer.appearanceId === id),
+      `${id} has a Jessie offer`,
+    );
+  }
+
+  const wallet = new CurrencyWallet(500);
+  const ownedCapes = new Set();
+  const ownedAppearances = new Set(["fern"]);
+  const offer = JESSIE_TAILOR_OFFERS.find((entry) => entry.id === "jessie-black-coat");
+  assert.ok(offer !== undefined);
+
+  const first = purchaseTailorOffer(offer.id, wallet, ownedCapes, ownedAppearances);
+  assert.equal(first.ok, true, "first purchase succeeds");
+  ownedAppearances.add("black");
+
+  // Duplicate purchase is rejected and does not spend again.
+  const balanceAfterFirst = wallet.getSnapshot().balance;
+  const second = purchaseTailorOffer(offer.id, wallet, ownedCapes, ownedAppearances);
+  assert.equal(second.ok, false, "duplicate rejected");
+  assert.equal(second.ok === false && second.reason, "owned", "reason is owned");
+  assert.equal(wallet.getSnapshot().balance, balanceAfterFirst, "no double spend");
+
+  // Insufficient funds are rejected without granting ownership.
+  const poor = new CurrencyWallet(0);
+  const denied = purchaseTailorOffer(offer.id, poor, ownedCapes, new Set(["fern"]));
+  assert.equal(denied.ok, false, "funds check applies");
+  assert.equal(denied.ok === false && denied.reason, "funds", "reason is funds");
+});
 
 test("attack arc hits targets in front of the player and rejects targets behind", () => {
   const attacker = { x: 100, y: 100 };
@@ -58,6 +98,54 @@ test("player combat state respects invulnerability frames, healing, and respawn"
 
   state.respawn(2000);
   assert.equal(state.currentHp, 100);
+});
+
+test("player combat state defaults to zero shield and applies authoritative shield safely", () => {
+  const state = new PlayerCombatState(100);
+  assert.equal(state.currentShield, 0);
+  assert.equal(state.maxShield, 0);
+
+  // Authoritative shield is clamped into [0, maxShield].
+  state.applyServerShield(30, 50);
+  assert.equal(state.maxShield, 50);
+  assert.equal(state.currentShield, 30);
+
+  state.applyServerShield(999, 50);
+  assert.equal(state.currentShield, 50);
+
+  // Negative and non-finite values are rejected/clamped, never trusted.
+  state.applyServerShield(-10, 50);
+  assert.equal(state.currentShield, 0);
+  state.applyServerShield(Number.NaN, 50);
+  assert.equal(state.currentShield, 0);
+  state.applyServerShield(20, Number.POSITIVE_INFINITY);
+  // A non-finite max keeps the previous max but still clamps current into it.
+  assert.equal(state.maxShield, 50);
+  assert.equal(state.currentShield, 20);
+
+  // Shield changes never alter HP.
+  assert.equal(state.currentHp, 100);
+  assert.equal(state.maxHp, 100);
+});
+
+test("applyServerHealth synchronizes hp and shield together without stale overwrites", () => {
+  const state = new PlayerCombatState(100);
+  state.applyServerHealth(80, 100, 25, 40);
+  assert.equal(state.currentHp, 80);
+  assert.equal(state.maxHp, 100);
+  assert.equal(state.currentShield, 25);
+  assert.equal(state.maxShield, 40);
+
+  // Two-argument legacy call still updates HP and leaves shield untouched.
+  state.applyServerHealth(60, 100);
+  assert.equal(state.currentHp, 60);
+  assert.equal(state.currentShield, 25);
+  assert.equal(state.maxShield, 40);
+
+  // Non-finite shield args are ignored rather than corrupting state.
+  state.applyServerHealth(60, 100, Number.NaN, Number.NaN);
+  assert.equal(state.currentShield, 25);
+  assert.equal(state.maxShield, 40);
 });
 
 test("workshop crafting consumes ingredients and adds crafted equipment", () => {

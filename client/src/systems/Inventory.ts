@@ -209,6 +209,14 @@ export class Inventory {
     return true;
   }
 
+  /** Total quantity of a given item currently held, without mutating inventory. */
+  count(itemId: ItemId): number {
+    return this.slots.reduce(
+      (total, stack) => total + (stack?.itemId === itemId ? stack.quantity : 0),
+      0,
+    );
+  }
+
   remove(itemId: ItemId, quantity = 1): InventoryResult {
     this.validateQuantity(quantity);
     const available = this.slots.reduce(

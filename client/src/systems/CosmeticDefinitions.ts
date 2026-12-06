@@ -48,3 +48,8 @@ export const CAPE_DEFINITIONS: Record<CapeId, CapeDefinition> = {
 export function isCapeId(value: unknown): value is CapeId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(CAPE_DEFINITIONS, value);
 }
+
+/** Maps a raw snapshot/join cape id to a known CapeId, or null (none/invalid). */
+export function capeIdFromId(value: string): CapeId | null {
+  return isCapeId(value) ? value : null;
+}

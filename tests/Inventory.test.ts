@@ -171,3 +171,22 @@ test("drag merging respects stack limits and leaves any remainder in its source 
   assert.deepEqual(inventory.moveSlot(2, 0), { ok: false, reason: "full" });
   assert.equal(inventory.getSnapshot().totalItems, 110);
 });
+
+test("count reports held quantity across stacks without mutating inventory", () => {
+  const inventory = new Inventory(2);
+  inventory.add("herbal_salve", 3);
+  inventory.add("herbal_salve", 2);
+
+  // Peek used by heal flows to avoid consuming an item before a heal resolves.
+  assert.equal(inventory.count("herbal_salve"), 5);
+  assert.equal(inventory.count("small_health_potion"), 0);
+
+  // Counting must not change the stacks.
+  const before = inventory.getSnapshot();
+  inventory.count("herbal_salve");
+  assert.deepEqual(inventory.getSnapshot(), before);
+
+  // After a single removal the peek reflects the new total.
+  assert.deepEqual(inventory.remove("herbal_salve", 1), { ok: true, quantity: 1 });
+  assert.equal(inventory.count("herbal_salve"), 4);
+});

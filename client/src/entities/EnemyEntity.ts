@@ -218,6 +218,11 @@ export class EnemyEntity extends Phaser.Physics.Arcade.Sprite {
     this.knockbackUntil = Math.max(this.knockbackUntil, time + 175);
   }
 
+  /** True when this enemy is server-authoritative (driven by snapshots). */
+  get isRemote(): boolean {
+    return this.remote;
+  }
+
   updateBehavior(
     time: number,
     player: { readonly x: number; readonly y: number },

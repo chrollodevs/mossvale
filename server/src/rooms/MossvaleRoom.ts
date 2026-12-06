@@ -76,6 +76,9 @@ interface EnemyRuntime {
 const ENEMY_RESPAWN_DELAY_MS = 45_000;
 const ENEMY_SNAPSHOT_INTERVAL_MS = 100;
 const ENEMY_HEAL_RATE_LIMIT_MS = 200;
+// Shield restoration is independent from HP healing, with its own limiter so the
+// two systems never share cooldown state.
+const ENEMY_SHIELD_RATE_LIMIT_MS = 200;
 
 const MOSSVALE_BOUNDS = { width: 2880, height: 2080 };
 const LOWHARBOR_BOUNDS = { width: 1600, height: 1200 };
@@ -325,6 +328,113 @@ function isRequestId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+export interface ShieldedDamageResult {
+  readonly shieldAbsorbed: number;
+  readonly hpDamage: number;
+  readonly remainingShield: number;
+}
+
+// Single authoritative damage split shared by BOTH PvE (enemyHitPlayer) and PvP
+// (resolvePlayerAttack). Incoming damage consumes shield first; only the
+// remainder reduces HP. Shield can never go negative, and shield depletion alone
+// never produces HP damage (so it can never kill). With zero shield this is
+// exactly the previous behaviour: shieldAbsorbed 0, hpDamage === damage.
+export function computeShieldedDamage(shield: number, damage: number): ShieldedDamageResult {
+  const safeShield = Number.isFinite(shield) ? Math.max(0, shield) : 0;
+  const safeDamage = Number.isFinite(damage) ? Math.max(0, damage) : 0;
+  const shieldAbsorbed = Math.min(safeShield, safeDamage);
+  return {
+    shieldAbsorbed,
+    hpDamage: safeDamage - shieldAbsorbed,
+    remainingShield: safeShield - shieldAbsorbed,
+  };
+}
+
+// Reconcile a player's authoritative HP with an optional client-reported value
+// on region travel. The server HP is the source of truth; a valid incoming value
+// may only lower it (never heal or exceed maxHp), and anything out of range is
+// ignored. Returns the HP to store.
+export function reconcileTravelHp(serverHp: number, maxHp: number, incoming: unknown): number {
+  if (typeof incoming === "number" && Number.isInteger(incoming) && incoming >= 0 && incoming <= maxHp) {
+    return Math.min(serverHp, incoming);
+  }
+  return serverHp;
+}
+
+// True only for a stats object with a finite, strictly positive max HP. Guards
+// against NaN/zero/negative HP from corrupt or missing data.
+export function isValidEnemyStats(stats: unknown): stats is (typeof ENEMY_STATS)[EnemyKind] {
+  if (typeof stats !== "object" || stats === null) return false;
+  const hp = (stats as { maxHp?: unknown }).maxHp;
+  return typeof hp === "number" && Number.isFinite(hp) && hp > 0;
+}
+
+// Resolve enemy stats for a kind, or null if the kind is unknown or its stats are
+// invalid. Prevents bad data from creating enemies with NaN/zero/negative HP or
+// crashing the room.
+export function getEnemyStats(kind: EnemyKind): (typeof ENEMY_STATS)[EnemyKind] | null {
+  const stats = ENEMY_STATS[kind];
+  return isValidEnemyStats(stats) ? stats : null;
+}
+
+// Half-extent used for an enemy's body footprint (matches the hit radius set in
+// addEnemy). Bosses are never duplicated, but the mapping is kept total.
+function enemyBodyHalf(kind: EnemyKind): number {
+  const tier = getEnemyStats(kind)?.tier;
+  return tier === "boss" ? 26 : tier === "elite" ? 20 : 16;
+}
+
+// Preferred center-to-center separation for a multiplayer duplicate so the two
+// bodies (≈16–20 px half-extent each) do not overlap. 52 px clears even elites.
+const DUPLICATE_SEPARATION = 52;
+
+function overlapsRegionObstacle(x: number, y: number, half: number, obstacles: readonly AABB[]): boolean {
+  for (const obstacle of obstacles) {
+    const minX = obstacle.x - obstacle.width / 2;
+    const maxX = obstacle.x + obstacle.width / 2;
+    const minY = obstacle.y - obstacle.height / 2;
+    const maxY = obstacle.y + obstacle.height / 2;
+    if (x + half > minX && x - half < maxX && y + half > minY && y - half < maxY) return true;
+  }
+  return false;
+}
+
+// Compute a walkable position for a multiplayer duplicate of the enemy at
+// (spawnX, spawnY): ~52 px away where terrain allows, kept inside region bounds
+// and clear of obstacles. Tries the original diagonal first, then compass
+// directions, then shorter distances. Returns null if no candidate fits, so the
+// caller skips the duplicate rather than overlapping the original. Pure:
+// identical inputs yield identical output.
+export function duplicateSpawnPosition(
+  region: string,
+  spawnX: number,
+  spawnY: number,
+  bodyHalf: number,
+): { x: number; y: number } | null {
+  const bounds = boundsForRegion(region);
+  const obstacles = REGION_COLLISION[regionOf(region)];
+  const minX = bodyHalf;
+  const maxX = bounds.width - bodyHalf;
+  const minY = bodyHalf;
+  const maxY = bounds.height - bodyHalf;
+  const distances = [DUPLICATE_SEPARATION, 48, 44];
+  const directions = [
+    { x: 34, y: 26 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 },
+    { x: 1, y: 1 }, { x: -1, y: 1 }, { x: 1, y: -1 }, { x: -1, y: -1 },
+  ];
+  for (const distance of distances) {
+    for (const dir of directions) {
+      const len = Math.hypot(dir.x, dir.y) || 1;
+      const x = spawnX + (dir.x / len) * distance;
+      const y = spawnY + (dir.y / len) * distance;
+      if (x < minX || x > maxX || y < minY || y > maxY) continue;
+      if (overlapsRegionObstacle(x, y, bodyHalf, obstacles)) continue;
+      return { x, y };
+    }
+  }
+  return null;
+}
+
 function registeredHomeSpawn(value: unknown): { x: number; y: number } {
   if (typeof value !== "object" || value === null) return { ...HOME_FALLBACK };
   const spawn = value as Record<string, unknown>;
@@ -410,6 +520,11 @@ export const MossvalePlayer = schema({
   region: t.string().default("mossvale"),
   hp: t.number().default(100),
   maxHp: t.number().default(100),
+  // Magical shield points. Default 0 so existing players behave exactly as
+  // before; absorption is introduced in a later step. Server-authoritative:
+  // there is intentionally no client message that writes these directly.
+  shield: t.number().default(0),
+  maxShield: t.number().default(0),
   dead: t.boolean().default(false),
   weaponId: t.string().default("ashwood_staff"),
 }, "MossvalePlayer");
@@ -439,6 +554,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
   private readonly enemyRegions = new Set<string>();
   private readonly enemyAttackReadyAt = new Map<string, number>();
   private readonly enemyHealAt = new Map<string, number>();
+  private readonly enemyShieldAt = new Map<string, number>();
   private lastEnemySnapshotAt = 0;
   private multiplayerPopulation = false;
   // Lowharbor's enemies are story-gated; the client unlocks each spawn id.
@@ -531,12 +647,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         accepted = true;
       }
       if (accepted) {
-        if (destination === "lowharbor") {
-          const currentHp = values.currentHp;
-          if (typeof currentHp === "number" && Number.isInteger(currentHp) && currentHp >= 0 && currentHp <= player.maxHp) {
-            player.hp = Math.min(player.hp, currentHp);
-          }
-        }
+        // Preserve the player's current HP across every region transition. The
+        // server HP is authoritative; an optional client-reported value may only
+        // lower it (never heal or exceed maxHp) and is validated/clamped so the
+        // travel payload cannot be used to gain health.
+        player.hp = reconcileTravelHp(player.hp, player.maxHp, values.currentHp);
         player.moving = false;
         this.movementInputs.delete(client.sessionId);
         this.lastInputAt.delete(client.sessionId);
@@ -611,7 +726,8 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       const enemy = this.enemies.get(enemyId);
       if (enemy === undefined || !enemy.alive || enemy.region !== player.region) return;
       const ability = values.ability === true;
-      const weapon = PVP_WEAPON_RULES[player.weaponId] ?? PVP_WEAPON_RULES.ashwood_staff!;
+      const weapon = PVP_WEAPON_RULES[player.weaponId] ?? PVP_WEAPON_RULES.ashwood_staff;
+      if (weapon === undefined) return; // no valid weapon rule: reject safely, never crash
       const now = Date.now();
       const readyAt = this.enemyAttackReadyAt.get(client.sessionId) ?? 0;
       if (now < readyAt) return;
@@ -644,18 +760,85 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
 
     // Authoritative healing: clients request a heal; the server clamps to maxHp
     // and rate-limits, so local healing can never exceed or overwrite damage.
+    // Each request carries a requestId and is acknowledged so the client only
+    // consumes the item once the heal is actually accepted.
     this.onMessage("character:heal", (client, payload: unknown) => {
       const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const requestId = values.requestId;
+      const canAck = isRequestId(requestId);
+      const reject = (): void => {
+        if (canAck) client.send("character:heal-result", { requestId, accepted: false });
+      };
       const player = this.state.players.get(client.sessionId);
-      if (player === undefined || player.dead) return;
+      if (player === undefined || player.dead) { reject(); return; }
       const amount = values.amount;
-      if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0 || amount > 200) return;
+      if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0 || amount > 200) { reject(); return; }
       const now = Date.now();
       const last = this.enemyHealAt.get(client.sessionId) ?? 0;
-      if (now - last < ENEMY_HEAL_RATE_LIMIT_MS) return;
+      if (now - last < ENEMY_HEAL_RATE_LIMIT_MS) { reject(); return; }
       this.enemyHealAt.set(client.sessionId, now);
-      if (player.hp >= player.maxHp) return;
+      if (player.hp >= player.maxHp) { reject(); return; }
       player.hp = Math.min(player.maxHp, player.hp + amount);
+      if (canAck) {
+        client.send("character:heal-result", {
+          requestId, accepted: true, hp: player.hp, maxHp: player.maxHp,
+        });
+      }
+    });
+
+    // Authoritative shield restoration. Independent from healing: it never reads
+    // or writes HP, clamps to maxShield, rate-limits separately, and rejects when
+    // already at maximum. Clients can never set shield/maxShield directly; every
+    // validly identified request (including rejects) is acknowledged.
+    this.onMessage("character:shield", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const requestId = values.requestId;
+      const canAck = isRequestId(requestId);
+      const reject = (): void => {
+        if (canAck) client.send("character:shield-result", { requestId, accepted: false });
+      };
+      const player = this.state.players.get(client.sessionId);
+      if (player === undefined || player.dead) { reject(); return; }
+      const amount = values.amount;
+      if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0 || amount > 200) { reject(); return; }
+      const now = Date.now();
+      const last = this.enemyShieldAt.get(client.sessionId) ?? 0;
+      if (now - last < ENEMY_SHIELD_RATE_LIMIT_MS) { reject(); return; }
+      this.enemyShieldAt.set(client.sessionId, now);
+      if (player.shield >= player.maxShield) { reject(); return; }
+      player.shield = Math.min(player.maxShield, player.shield + amount);
+      if (canAck) {
+        client.send("character:shield-result", {
+          requestId, accepted: true, shield: player.shield, maxShield: player.maxShield,
+        });
+      }
+    });
+
+    // Live cosmetic update so other players see an appearance change without a
+    // reconnect. Reuses the same allow-list as join; the authoritative schema
+    // value then propagates to every client via the state snapshot. Cape is
+    // validated with the same allow-list as join (empty string unequips).
+    this.onMessage("character:appearance", (client, payload: unknown) => {
+      const values = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+      const player = this.state.players.get(client.sessionId);
+      if (player === undefined) return;
+      const appearanceId = values.appearanceId;
+      if (appearanceId === "fern" || appearanceId === "clay" ||
+        appearanceId === "river" || appearanceId === "heather" ||
+        appearanceId === "black" || appearanceId === "forest_green" ||
+        appearanceId === "burgundy" || appearanceId === "midnight_blue") {
+        player.appearanceId = appearanceId;
+      }
+      const capeId = values.equippedCapeId;
+      if (capeId === "") {
+        player.equippedCapeId = "";
+      } else if (capeId === "nature_cape" || capeId === "storm_cape" ||
+        capeId === "holy_cape" || capeId === "fire_cape" ||
+        capeId === "crimson_cowl" || capeId === "arcane_cape" ||
+        capeId === "ice_cape" || capeId === "necro_cape" ||
+        capeId === "sorcerer_cape" || capeId === "cleric_cape") {
+        player.equippedCapeId = capeId;
+      }
     });
 
     // Lowharbor's story-gated enemies are spawned only when a client unlocks them.
@@ -761,7 +944,9 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     const values = typeof options === "object" && options !== null ? options as Record<string, unknown> : {};
     player.name = cleanPlayerName(values.name);
     if (values.appearanceId === "fern" || values.appearanceId === "clay" ||
-      values.appearanceId === "river" || values.appearanceId === "heather") {
+      values.appearanceId === "river" || values.appearanceId === "heather" ||
+      values.appearanceId === "black" || values.appearanceId === "forest_green" ||
+      values.appearanceId === "burgundy" || values.appearanceId === "midnight_blue") {
       player.appearanceId = values.appearanceId;
     }
     this.registeredHomes.set(client.sessionId, registeredHomeSpawn(values.homeSpawn));
@@ -801,6 +986,7 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.readySessions.delete(client.sessionId);
     this.enemyAttackReadyAt.delete(client.sessionId);
     this.enemyHealAt.delete(client.sessionId);
+    this.enemyShieldAt.delete(client.sessionId);
     this.syncMultiplayerPopulation();
     const match = this.activeMatch;
     if (match !== null && match.players.some((p) => p.sessionId === client.sessionId)) {
@@ -845,7 +1031,9 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
       if (targetId === client.sessionId || target.region !== "lowharbor" || target.dead ||
         now < (this.invulnerableUntil.get(targetId) ?? 0)) continue;
       if (!isInPvpAttack({ x: attacker.x, y: attacker.y, facing }, target, weapon, ability)) continue;
-      target.hp = Math.max(0, target.hp - profile.damage);
+      const { shieldAbsorbed, hpDamage, remainingShield } = computeShieldedDamage(target.shield, profile.damage);
+      target.shield = remainingShield;
+      target.hp = Math.max(0, target.hp - hpDamage);
       const killed = target.hp <= 0;
       this.invulnerableUntil.set(targetId, now + PVP_INVULNERABILITY_MS);
       if (killed) {
@@ -862,6 +1050,10 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         attackerId: client.sessionId,
         targetId,
         damage: profile.damage,
+        shieldAbsorbed,
+        hpDamage,
+        shield: target.shield,
+        hp: target.hp,
         ability,
         weaponId: attacker.weaponId,
         targetX: target.x,
@@ -931,13 +1123,14 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
 
   private addEnemy(id: string, kind: EnemyKind, region: string, x: number, y: number): void {
     if (this.enemies.has(id)) return;
-    const stats = ENEMY_STATS[kind];
+    const stats = getEnemyStats(kind);
+    if (stats === null) return; // unknown kind / invalid stats: never spawn a broken enemy
     this.enemies.set(id, {
       id, kind, region, x, y, homeX: x, homeY: y,
       hp: stats.maxHp, maxHp: stats.maxHp, alive: true,
       engaged: false, targetId: null, phase: 1,
       respawnAt: 0, nextAttackAt: 0,
-      hitRadius: stats.tier === "boss" ? 26 : stats.tier === "elite" ? 20 : 16,
+      hitRadius: enemyBodyHalf(kind),
       pattern: 0, windupUntil: 0, attackAimAngle: 0,
       attackTargetX: x, attackTargetY: y, bossEnraged: false,
     });
@@ -960,7 +1153,8 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.enemyRegions.add("lowharbor");
     this.addEnemy(spawn.id, spawn.kind, "lowharbor", spawn.x, spawn.y);
     if (this.multiplayerPopulation && !isBossKind(spawn.kind)) {
-      this.addEnemy(`${spawn.id}-mp`, spawn.kind, "lowharbor", spawn.x + 34, spawn.y + 26);
+      const pos = duplicateSpawnPosition("lowharbor", spawn.x, spawn.y, enemyBodyHalf(spawn.kind));
+      if (pos !== null) this.addEnemy(`${spawn.id}-mp`, spawn.kind, "lowharbor", pos.x, pos.y);
     }
     this.sendEnemySnapshot("lowharbor");
   }
@@ -980,7 +1174,8 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         const id = `${spawn.id}-mp`;
         if (wantMultiplayer) {
           if (this.state.players.size >= 2) {
-            this.addEnemy(id, spawn.kind, region, spawn.x + 34, spawn.y + 26);
+            const pos = duplicateSpawnPosition(region, spawn.x, spawn.y, enemyBodyHalf(spawn.kind));
+            if (pos !== null) this.addEnemy(id, spawn.kind, region, pos.x, pos.y);
           }
         } else {
           this.enemies.delete(id);
@@ -995,7 +1190,9 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     this.syncMultiplayerPopulation();
 
     const playersByRegion = new Map<string, { id: string; x: number; y: number }[]>();
+    const occupiedRegions = new Set<string>();
     for (const [id, player] of this.state.players.entries()) {
+      occupiedRegions.add(player.region);
       if (player.dead) continue;
       const list = playersByRegion.get(player.region) ?? [];
       list.push({ id, x: player.x, y: player.y });
@@ -1023,7 +1220,11 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
         }
         continue;
       }
-      const stats = ENEMY_STATS[enemy.kind];
+      // No players to interact with in this region: skip the expensive targeting
+      // and movement work. Respawns above still tick, so timers are preserved.
+      if ((playersByRegion.get(enemy.region) ?? []).length === 0) continue;
+      const stats = getEnemyStats(enemy.kind);
+      if (stats === null) continue;
       let target: { id: string; x: number; y: number } | null = null;
       let best = Infinity;
       for (const candidate of playersByRegion.get(enemy.region) ?? []) {
@@ -1075,7 +1276,12 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
 
     if (now - this.lastEnemySnapshotAt >= ENEMY_SNAPSHOT_INTERVAL_MS) {
       this.lastEnemySnapshotAt = now;
-      for (const region of this.enemyRegions) this.sendEnemySnapshot(region);
+      // Only snapshot regions a connected player is actually in; the entering
+      // player is sent a full snapshot directly by the region:travel handler.
+      for (const region of this.enemyRegions) {
+        if (!occupiedRegions.has(region)) continue;
+        this.sendEnemySnapshot(region);
+      }
     }
   }
 
@@ -1083,8 +1289,13 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
     const player = this.state.players.get(targetId);
     if (player === undefined || player.dead || player.region !== enemy.region) return;
     if ((this.invulnerableUntil.get(targetId) ?? 0) > now) return;
-    player.hp = Math.max(0, player.hp - damage);
-    this.broadcast("enemy:attack", { id: enemy.id, targetId, damage, x: enemy.x, y: enemy.y });
+    const { shieldAbsorbed, hpDamage, remainingShield } = computeShieldedDamage(player.shield, damage);
+    player.shield = remainingShield;
+    player.hp = Math.max(0, player.hp - hpDamage);
+    this.broadcast("enemy:attack", {
+      id: enemy.id, targetId, damage, shieldAbsorbed, hpDamage,
+      shield: player.shield, hp: player.hp, x: enemy.x, y: enemy.y,
+    });
     if (player.hp <= 0) {
       player.dead = true;
       player.moving = false;
@@ -1154,7 +1365,8 @@ export class MossvaleRoom extends Room<{ state: MossvaleStateInstance }> {
   }
 
   private executeGaleBossPattern(enemy: EnemyRuntime, now: number): void {
-    const stats = ENEMY_STATS[enemy.kind];
+    const stats = getEnemyStats(enemy.kind);
+    if (stats === null) return;
     const base = stats.damage;
     const pattern = enemy.pattern;
     const aim = enemy.attackAimAngle;

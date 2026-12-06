@@ -78,6 +78,7 @@ export class MerebridgeTavernInteriorScene extends Phaser.Scene {
       throw new Error("The Lantern & Oar requires the current player profile and game state.");
     }
     this.launchData = input;
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     this.level = "hall";
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);

@@ -3,10 +3,11 @@ import { Server } from "@colyseus/core";
 import { Client } from "@colyseus/sdk";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { test } from "node:test";
-import { MossvaleRoom } from "../src/rooms/MossvaleRoom.js";
+import { MossvaleRoom, reconcileTravelHp, duplicateSpawnPosition, getEnemyStats, isValidEnemyStats, computeShieldedDamage } from "../src/rooms/MossvaleRoom.js";
+import { PVP_WEAPON_RULES } from "../src/rooms/PvpRules.js";
 import { COPPER_LADLE_STATION_APPROACHES } from "../../shared/src/multiplayer.js";
 import { WORLD_BOUNDS, getRegionObstacles } from "../../shared/src/worldCollision.js";
-import { GALE_ENCOUNTER_SPAWNS, isBossKind } from "../../shared/src/enemies.js";
+import { GALE_ENCOUNTER_SPAWNS, isBossKind, MOSSVALE_ENEMY_SPAWNS, WHISPERING_HOLLOW_ENEMY_SPAWNS, ECHOING_DEPTHS_ENEMY_SPAWNS, LOWHARBOR_ENEMY_SPAWNS } from "../../shared/src/enemies.js";
 
 test("Mossvale rooms sync validated movement, cap at four, and clean up leavers", async () => {
   const transport = new WebSocketTransport();
@@ -245,6 +246,19 @@ test("multiplayer shares authoritative enemies and doubles ordinary population",
     host.send("combat:enemy-attack", { enemyId: target.id, ability: false });
     const after = await next;
     assert.equal(after.enemies.find((enemy) => enemy.id === target.id)?.hp, before);
+
+    // An attack against a non-existent enemy id must not mutate any enemy HP.
+    // Force a fresh snapshot with a (rejected) out-of-range attack afterward and
+    // confirm every enemy's HP is identical to the prior snapshot.
+    host.send("combat:enemy-attack", { enemyId: "does-not-exist", ability: false });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const forced = nextSnapshot(host);
+    host.send("combat:enemy-attack", { enemyId: target.id, ability: false });
+    const afterBogus = await forced;
+    const hpAfter = new Map(after.enemies.map((enemy) => [enemy.id, enemy.hp]));
+    for (const enemy of afterBogus.enemies) {
+      assert.equal(enemy.hp, hpAfter.get(enemy.id), `enemy ${enemy.id} HP unchanged by bogus id`);
+    }
   } finally {
     await Promise.all(rooms.map((room) => room.leave()));
     await server.gracefullyShutdown(false);
@@ -359,6 +373,26 @@ function waitForMessage<T>(
       clearTimeout(timeout);
       resolve(payload as T);
     });
+  });
+}
+
+type HealResultMessage = { readonly requestId: number; readonly accepted: boolean; readonly hp?: number; readonly maxHp?: number };
+
+function healRequest(
+  room: Awaited<ReturnType<Client["create"]>>,
+  requestId: number,
+  amount: number,
+): Promise<HealResultMessage> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("Heal result timed out.")), 1_500);
+    room.onMessage("character:heal-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const result = payload as Record<string, unknown>;
+      if (result.requestId !== requestId) return;
+      clearTimeout(timeout);
+      resolve(result as HealResultMessage);
+    });
+    room.send("character:heal", { amount, requestId });
   });
 }
 
@@ -477,6 +511,511 @@ test("character:heal is authoritative, per-player, clamped, and rate-limited", a
     host.send("character:heal", { amount: 200 });
     await waitFor(() => host.state.players.get(hostId)?.hp === 100, 1500, "heal clamps to maxHp");
     assert.equal(host.state.players.get(hostId)?.hp, 100, "heal clamps to maxHp");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("character:heal acknowledges acceptance and rejection per request id", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+    const hostId = host.sessionId;
+
+    host.send("character:health-report", { hp: 40 });
+    await waitFor(() => host.state.players.get(hostId)?.hp === 40, 1500, "host damaged to 40");
+
+    // Accepted request heals and is acknowledged with the authoritative HP.
+    const accepted = await healRequest(host, 1, 30);
+    assert.equal(accepted.accepted, true, "accepted heal acknowledged");
+    assert.equal(accepted.hp, 70, "acknowledged hp reflects the heal");
+    await waitFor(() => host.state.players.get(hostId)?.hp === 70, 1500, "replica shows 70");
+
+    // A request inside the rate-limit window is rejected; HP is unchanged so the
+    // client keeps the salve.
+    const rateLimited = await healRequest(host, 2, 30);
+    assert.equal(rateLimited.accepted, false, "rate-limited heal rejected");
+    assert.equal(host.state.players.get(hostId)?.hp, 70, "rejected heal does not change hp");
+
+    // An out-of-range amount is rejected and does not consume the rate-limit slot.
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    const invalid = await healRequest(host, 3, 999);
+    assert.equal(invalid.accepted, false, "invalid amount rejected");
+
+    // After the window a valid request heals up to the cap.
+    const toFull = await healRequest(host, 4, 30);
+    assert.equal(toFull.accepted, true, "valid heal accepted");
+    await waitFor(() => host.state.players.get(hostId)?.hp === 100, 1500, "replica shows 100");
+
+    // At full HP a further request is rejected (item preserved client-side).
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    const atFull = await healRequest(host, 5, 30);
+    assert.equal(atFull.accepted, false, "heal at full hp rejected");
+    assert.equal(host.state.players.get(hostId)?.hp, 100, "hp stays at max");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("reconcileTravelHp preserves HP across transitions and never heals", () => {
+  // Depleted HP is preserved when the client reports a lower value.
+  assert.equal(reconcileTravelHp(80, 100, 50), 50);
+  // A higher incoming value never heals above the authoritative server HP.
+  assert.equal(reconcileTravelHp(50, 100, 80), 50);
+  assert.equal(reconcileTravelHp(100, 100, 40), 40);
+  // Zero HP is preserved (no accidental heal or revive during travel).
+  assert.equal(reconcileTravelHp(80, 100, 0), 0);
+  // Max HP stays at the cap.
+  assert.equal(reconcileTravelHp(100, 100, 100), 100);
+  // Invalid or excessive incoming values are ignored; server HP is kept and the
+  // result always stays within [0, maxHp].
+  assert.equal(reconcileTravelHp(80, 100, -1), 80);
+  assert.equal(reconcileTravelHp(80, 100, 150), 80);
+  assert.equal(reconcileTravelHp(80, 100, 12.5), 80);
+  assert.equal(reconcileTravelHp(80, 100, "50"), 80);
+  assert.equal(reconcileTravelHp(80, 100, undefined), 80);
+  assert.equal(reconcileTravelHp(80, 100, null), 80);
+});
+
+test("multiplayer duplicate spawns are separated and stay on walkable terrain", () => {
+  const regions = [
+    ["mossvale", MOSSVALE_ENEMY_SPAWNS],
+    ["whispering_hollow", WHISPERING_HOLLOW_ENEMY_SPAWNS],
+    ["echoing_depths", ECHOING_DEPTHS_ENEMY_SPAWNS],
+    ["lowharbor", LOWHARBOR_ENEMY_SPAWNS],
+  ] as const;
+  for (const [region, spawns] of regions) {
+    const obstacles = getRegionObstacles(region);
+    for (const spawn of spawns) {
+      if (isBossKind(spawn.kind)) continue;
+      // Conservative body half-extent (largest non-boss tier) for overlap checks.
+      const pos = duplicateSpawnPosition(region, spawn.x, spawn.y, 20);
+      if (pos === null) continue; // no safe position -> duplicate is skipped
+      const dist = Math.hypot(pos.x - spawn.x, pos.y - spawn.y);
+      assert.ok(dist >= 44, `${spawn.id} duplicate is separated (${dist.toFixed(1)}px)`);
+      for (const o of obstacles) {
+        const minX = o.x - o.width / 2;
+        const maxX = o.x + o.width / 2;
+        const minY = o.y - o.height / 2;
+        const maxY = o.y + o.height / 2;
+        const overlap = pos.x + 20 > minX && pos.x - 20 < maxX && pos.y + 20 > minY && pos.y - 20 < maxY;
+        assert.equal(overlap, false, `${spawn.id} duplicate is clear of obstacles`);
+      }
+    }
+  }
+});
+
+test("duplicateSpawnPosition returns null when no safe position exists (no overlap fallback)", () => {
+  // A body larger than the region forces every candidate out of bounds, so no
+  // safe duplicate position exists. The function must return null (callers skip
+  // the duplicate) rather than falling back to the original spawn and overlapping.
+  const blocked = duplicateSpawnPosition("mossvale", 1000, 1000, 100000);
+  assert.equal(blocked, null, "no safe position -> null, not the base spawn");
+
+  // A normal enemy still gets a separated position (algorithm unchanged).
+  const spawn = MOSSVALE_ENEMY_SPAWNS[0]!;
+  const ok = duplicateSpawnPosition("mossvale", spawn.x, spawn.y, 16);
+  assert.ok(ok !== null, "normal spawn yields a duplicate position");
+  if (ok !== null) {
+    assert.ok(Math.hypot(ok.x - spawn.x, ok.y - spawn.y) >= 44, "normal duplicate is separated");
+  }
+});
+
+test("enemy stat and weapon lookups reject invalid data safely", () => {
+  // Unknown enemy kind resolves to null so addEnemy never spawns a broken enemy.
+  assert.equal(getEnemyStats("not-a-real-kind" as never), null);
+  // Stats validity predicate rejects non-finite / non-positive HP and bad shapes.
+  assert.equal(isValidEnemyStats({ maxHp: 100 }), true);
+  assert.equal(isValidEnemyStats({ maxHp: 0 }), false);
+  assert.equal(isValidEnemyStats({ maxHp: -5 }), false);
+  assert.equal(isValidEnemyStats({ maxHp: Number.NaN }), false);
+  assert.equal(isValidEnemyStats({ maxHp: Number.POSITIVE_INFINITY }), false);
+  assert.equal(isValidEnemyStats({}), false);
+  assert.equal(isValidEnemyStats(null), false);
+  // A real kind still resolves to valid stats with positive HP (unchanged).
+  const kind = MOSSVALE_ENEMY_SPAWNS[0]!.kind;
+  const stats = getEnemyStats(kind);
+  assert.ok(stats !== null && stats.maxHp > 0, "valid kind has positive maxHp");
+  // Weapon lookup: the fallback weapon exists; an unknown id is undefined so the
+  // attack handler's guard rejects it without crashing.
+  assert.ok(PVP_WEAPON_RULES.ashwood_staff !== undefined, "ashwood_staff fallback present");
+  assert.equal(PVP_WEAPON_RULES["__missing_weapon__"], undefined, "unknown weapon is undefined");
+});
+
+test("enemy snapshots are broadcast only for regions with a connected player", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+
+    // Collect snapshot regions over several snapshot intervals. The player is in
+    // mossvale only, so empty regions must never be snapshotted.
+    const seen = new Set<string>();
+    host.onMessage("enemy:snapshot", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const region = (payload as Record<string, unknown>).region;
+      if (typeof region === "string") seen.add(region);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    assert.ok(seen.has("mossvale"), "occupied region is snapshotted");
+    assert.equal(seen.has("lowharbor"), false, "empty lowharbor not snapshotted");
+    assert.equal(seen.has("whispering_hollow"), false, "empty whispering_hollow not snapshotted");
+    assert.equal(seen.has("echoing_depths"), false, "empty echoing_depths not snapshotted");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("players start with zero shield and authoritative shield syncs without changing hp", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  let roomRef: MossvaleRoom | null = null;
+  class CapturingRoom extends MossvaleRoom {
+    override onCreate(): void {
+      super.onCreate();
+      roomRef = this;
+    }
+  }
+  server.define("mossvale", CapturingRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+
+    const self = host.state.players.get(host.sessionId);
+    assert.ok(self !== undefined);
+    // New players default to zero shield/maxShield; HP is untouched.
+    assert.equal(self.shield, 0, "new player starts with zero shield");
+    assert.equal(self.maxShield, 0, "new player starts with zero max shield");
+    assert.equal(self.maxHp, 100, "max hp unchanged at 100");
+    assert.ok(self.hp > 0, "hp is initialized positive");
+
+    // Authoritative shield values propagate to the synced state. There is no
+    // client message that writes shield, so this only mutates server-side.
+    const serverPlayer = roomRef!.state.players.get(host.sessionId);
+    assert.ok(serverPlayer !== undefined);
+    const hpBefore = serverPlayer.hp;
+    serverPlayer.maxShield = 40;
+    serverPlayer.shield = 25;
+
+    await waitFor(() => (host.state.players.get(host.sessionId)?.shield ?? 0) === 25, 1500, "shield synced");
+    const synced = host.state.players.get(host.sessionId);
+    assert.equal(synced?.maxShield, 40, "max shield synced");
+    assert.equal(synced?.shield, 25, "shield synced");
+    assert.equal(synced?.hp, hpBefore, "hp unchanged by shield sync");
+    assert.equal(synced?.maxHp, 100, "max hp unchanged by shield sync");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("computeShieldedDamage absorbs with shield first and never goes negative", () => {
+  // Full absorption: shield decreases, HP untouched.
+  assert.deepEqual(computeShieldedDamage(50, 30), {
+    shieldAbsorbed: 30, hpDamage: 0, remainingShield: 20,
+  });
+  // Partial absorption: shield hits zero, remainder reduces HP.
+  assert.deepEqual(computeShieldedDamage(20, 50), {
+    shieldAbsorbed: 20, hpDamage: 30, remainingShield: 0,
+  });
+  // No shield: identical to the previous direct-HP behaviour.
+  assert.deepEqual(computeShieldedDamage(0, 45), {
+    shieldAbsorbed: 0, hpDamage: 45, remainingShield: 0,
+  });
+  // Shield never becomes negative, even with non-finite/negative inputs.
+  assert.deepEqual(computeShieldedDamage(-10, 5), {
+    shieldAbsorbed: 0, hpDamage: 5, remainingShield: 0,
+  });
+  assert.equal(computeShieldedDamage(Number.NaN, 5).remainingShield, 0);
+  // Shield depletion alone never produces HP damage (cannot kill).
+  assert.equal(computeShieldedDamage(10, 10).hpDamage, 0);
+});
+
+test("PvE enemy hits apply shield-first damage and broadcast an accurate split", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  let roomRef: MossvaleRoom | null = null;
+  class CapturingRoom extends MossvaleRoom {
+    override onCreate(): void { super.onCreate(); roomRef = this; }
+  }
+  server.define("mossvale", CapturingRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+
+    const attacks: Array<Record<string, unknown>> = [];
+    host.onMessage("enemy:attack", (payload: unknown) => {
+      if (typeof payload === "object" && payload !== null) attacks.push(payload as Record<string, unknown>);
+    });
+
+    const serverPlayer = roomRef!.state.players.get(host.sessionId);
+    assert.ok(serverPlayer !== undefined);
+    serverPlayer.region = "mossvale";
+    serverPlayer.hp = 100;
+    serverPlayer.maxHp = 100;
+    serverPlayer.maxShield = 50;
+    serverPlayer.shield = 50;
+    const enemy = { id: "e1", region: "mossvale", x: 600, y: 510 };
+    const hit = (damage: number): void => {
+      (roomRef as unknown as { enemyHitPlayer: (e: unknown, t: string, d: number, n: number) => void })
+        .enemyHitPlayer(enemy, host.sessionId, damage, Date.now());
+    };
+
+    hit(30); // fully absorbed
+    hit(50); // 20 absorbed, 30 to HP
+    await waitFor(() => attacks.length >= 2, 1500, "two attacks");
+
+    assert.equal(attacks[0].shieldAbsorbed, 30, "full absorb reported");
+    assert.equal(attacks[0].hpDamage, 0, "no HP damage on full absorb");
+    assert.equal(attacks[0].shield, 20, "remaining shield reported");
+    assert.equal(attacks[0].hp, 100, "HP unchanged on full absorb");
+
+    assert.equal(attacks[1].shieldAbsorbed, 20, "partial absorb reported");
+    assert.equal(attacks[1].hpDamage, 30, "remainder to HP reported");
+    assert.equal(attacks[1].shield, 0, "shield depleted");
+    assert.equal(attacks[1].hp, 70, "HP reduced by remainder");
+
+    // Lethal hit only when HP reaches zero (shield already 0).
+    hit(200);
+    await waitFor(() => attacks.length >= 3, 1500, "three attacks");
+    assert.equal(attacks[2].hpDamage, 200, "full HP damage reported");
+    assert.equal(attacks[2].hp, 0, "HP reaches zero");
+    assert.equal(roomRef!.state.players.get(host.sessionId)?.dead, true, "death only at zero HP");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("PvP attacks use the same shield-first calculation and report the split", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  let roomRef: MossvaleRoom | null = null;
+  class CapturingRoom extends MossvaleRoom {
+    override onCreate(): void { super.onCreate(); roomRef = this; }
+  }
+  server.define("mossvale", CapturingRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern", weaponId: "ashwood_staff" });
+    rooms.push(host);
+    const guest = await client.joinById(host.roomId, { name: "River", appearanceId: "clay" });
+    rooms.push(guest);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 2, 1500, "two players");
+
+    const impacts: Array<Record<string, unknown>> = [];
+    guest.onMessage("pvp:impact", (payload: unknown) => {
+      if (typeof payload === "object" && payload !== null) impacts.push(payload as Record<string, unknown>);
+    });
+
+    const attacker = roomRef!.state.players.get(host.sessionId);
+    const target = roomRef!.state.players.get(guest.sessionId);
+    assert.ok(attacker !== undefined && target !== undefined);
+    attacker.region = "lowharbor"; attacker.weaponId = "ashwood_staff"; attacker.facing = "east";
+    attacker.x = 1000; attacker.y = 1000;
+    target.region = "lowharbor"; target.x = 1030; target.y = 1000;
+    target.hp = 100; target.maxHp = 100; target.maxShield = 20; target.shield = 10;
+
+    // ashwood_staff basic damage is 18: 10 absorbed, 8 to HP.
+    (roomRef as unknown as { resolvePlayerAttack: (c: unknown, r: number, a: boolean) => void })
+      .resolvePlayerAttack({ sessionId: host.sessionId }, 1, false);
+
+    await waitFor(() => impacts.length >= 1, 1500, "one impact");
+    assert.equal(impacts[0].shieldAbsorbed, 10, "PvP shield absorbed reported");
+    assert.equal(impacts[0].hpDamage, 8, "PvP HP damage reported");
+    assert.equal(impacts[0].shield, 0, "PvP shield depleted");
+    assert.equal(impacts[0].hp, 92, "PvP HP reduced by remainder");
+    assert.equal(impacts[0].killed, false, "not killed while HP remains");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("character:shield restores shield authoritatively without touching HP", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  let roomRef: MossvaleRoom | null = null;
+  class CapturingRoom extends MossvaleRoom {
+    override onCreate(): void { super.onCreate(); roomRef = this; }
+  }
+  server.define("mossvale", CapturingRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+
+    const shieldResults = new Map<number, Record<string, unknown>>();
+    const healResults = new Map<number, Record<string, unknown>>();
+    host.onMessage("character:shield-result", (payload: unknown) => {
+      if (typeof payload === "object" && payload !== null) {
+        const r = payload as Record<string, unknown>;
+        if (typeof r.requestId === "number") shieldResults.set(r.requestId, r);
+      }
+    });
+    host.onMessage("character:heal-result", (payload: unknown) => {
+      if (typeof payload === "object" && payload !== null) {
+        const r = payload as Record<string, unknown>;
+        if (typeof r.requestId === "number") healResults.set(r.requestId, r);
+      }
+    });
+    let req = 0;
+    const sendShield = async (amount: number): Promise<Record<string, unknown>> => {
+      const requestId = ++req;
+      host.send("character:shield", { amount, requestId });
+      await waitFor(() => shieldResults.has(requestId), 1500, "shield ack");
+      return shieldResults.get(requestId)!;
+    };
+    const sendHeal = async (amount: number): Promise<Record<string, unknown>> => {
+      const requestId = ++req;
+      host.send("character:heal", { amount, requestId });
+      await waitFor(() => healResults.has(requestId), 1500, "heal ack");
+      return healResults.get(requestId)!;
+    };
+
+    const serverPlayer = roomRef!.state.players.get(host.sessionId);
+    assert.ok(serverPlayer !== undefined);
+    serverPlayer.hp = 100; serverPlayer.maxHp = 100;
+    serverPlayer.maxShield = 50; serverPlayer.shield = 0;
+
+    // Valid restoration: shield rises, HP unchanged, maxShield never client-set.
+    const r1 = await sendShield(30);
+    assert.equal(r1.accepted, true, "valid restore accepted");
+    assert.equal(r1.shield, 30, "shield restored");
+    assert.equal(r1.maxShield, 50, "max shield reported");
+    assert.equal(serverPlayer.hp, 100, "HP unchanged by shield restore");
+
+    // Clamped to maxShield.
+    await sleep(220);
+    serverPlayer.shield = 40;
+    const r2 = await sendShield(30);
+    assert.equal(r2.accepted, true, "clamped restore accepted");
+    assert.equal(r2.shield, 50, "shield clamped to maxShield");
+
+    // Rejected at full shield (acknowledged).
+    await sleep(220);
+    const r3 = await sendShield(10);
+    assert.equal(r3.accepted, false, "full-shield restore rejected");
+
+    // Invalid amounts rejected (and acknowledged).
+    for (const bad of [0, -5, 500]) {
+      const rb = await sendShield(bad);
+      assert.equal(rb.accepted, false, `invalid amount ${bad} rejected`);
+    }
+
+    // Rate limiting: a second valid request within the window is rejected.
+    await sleep(220);
+    serverPlayer.shield = 0;
+    const rA = await sendShield(10);
+    assert.equal(rA.accepted, true, "first rapid restore accepted");
+    const rB = await sendShield(10);
+    assert.equal(rB.accepted, false, "rapid second restore rate-limited");
+
+    // Shield restoration never affects HP healing, and healing never affects shield.
+    await sleep(220);
+    serverPlayer.hp = 50; serverPlayer.shield = 0;
+    const h = await sendHeal(20);
+    assert.equal(h.accepted, true, "heal accepted");
+    assert.equal(h.hp, 70, "HP healed");
+    assert.equal(serverPlayer.shield, 0, "healing did not change shield");
+    await sleep(220);
+    const s = await sendShield(20);
+    assert.equal(s.accepted, true, "shield restore accepted after heal");
+    assert.equal(s.shield, 20, "shield restored");
+    assert.equal(serverPlayer.hp, 70, "shield restore did not change HP");
+    assert.equal(serverPlayer.maxShield, 50, "maxShield unchanged by any request");
+  } finally {
+    await Promise.all(rooms.map((room) => room.leave()));
+    await server.gracefullyShutdown(false);
+  }
+});
+
+test("character:appearance updates the authoritative appearance for live sync", async () => {
+  const transport = new WebSocketTransport();
+  const server = new Server({ transport, greet: false, gracefullyShutdown: false });
+  server.define("mossvale", MossvaleRoom);
+  await server.listen(0, "127.0.0.1");
+  const address = transport.server?.address();
+  assert.ok(address !== undefined && address !== null && typeof address !== "string");
+  const client = new Client(`http://127.0.0.1:${address.port}`);
+  const rooms = [];
+
+  try {
+    const host = await client.create("mossvale", { name: "Avery", appearanceId: "fern" });
+    rooms.push(host);
+    await waitFor(() => (host.state?.players?.size ?? 0) === 1, 1500, "one player");
+    assert.equal(host.state.players.get(host.sessionId)?.appearanceId, "fern", "starts as fern");
+
+    host.send("character:appearance", { appearanceId: "river" });
+    await waitFor(() => (host.state.players.get(host.sessionId)?.appearanceId ?? "") === "river", 1500, "appearance updated");
+    assert.equal(host.state.players.get(host.sessionId)?.appearanceId, "river", "valid appearance applied");
+
+    // Cape syncs live through the same message, using the join allow-list.
+    host.send("character:appearance", { appearanceId: "river", equippedCapeId: "storm_cape" });
+    await waitFor(() => (host.state.players.get(host.sessionId)?.equippedCapeId ?? "") === "storm_cape", 1500, "cape updated");
+    assert.equal(host.state.players.get(host.sessionId)?.equippedCapeId, "storm_cape", "valid cape applied");
+
+    // Unequip (empty string) and invalid cape ids are handled server-side.
+    host.send("character:appearance", { appearanceId: "river", equippedCapeId: "dragon_cape" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(host.state.players.get(host.sessionId)?.equippedCapeId, "storm_cape", "invalid cape ignored");
+    host.send("character:appearance", { appearanceId: "river", equippedCapeId: "" });
+    await waitFor(() => (host.state.players.get(host.sessionId)?.equippedCapeId ?? "x") === "", 1500, "cape unequipped");
+    assert.equal(host.state.players.get(host.sessionId)?.equippedCapeId, "", "cape unequipped");
+
+    // Invalid appearance ids are ignored (server allow-list), never applied.
+    host.send("character:appearance", { appearanceId: "dragon" });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(host.state.players.get(host.sessionId)?.appearanceId, "river", "invalid appearance ignored");
   } finally {
     await Promise.all(rooms.map((room) => room.leave()));
     await server.gracefullyShutdown(false);

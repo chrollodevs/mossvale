@@ -116,6 +116,7 @@ export class HouseInteriorScene extends Phaser.Scene {
     }
 
     this.hud = data.hud;
+    this.hud.setCustomizeCharacterHandler(null);
     this.gameAudio = data.gameAudio;
     this.inventory = data.inventory;
     this.profile = data.profile;

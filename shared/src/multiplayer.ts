@@ -39,6 +39,9 @@ export interface NetworkPlayerSnapshot {
   readonly region: "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths";
   readonly hp: number;
   readonly maxHp: number;
+  // Authoritative magical shield points (0 until absorption is implemented).
+  readonly shield: number;
+  readonly maxShield: number;
   readonly dead: boolean;
   readonly weaponId: string;
   readonly equippedCapeId: string;
@@ -48,6 +51,11 @@ export interface PvpImpactEvent {
   readonly attackerId: string;
   readonly targetId: string;
   readonly damage: number;
+  // Authoritative shield split (optional for backward compatibility).
+  readonly shieldAbsorbed?: number;
+  readonly hpDamage?: number;
+  readonly shield?: number;
+  readonly hp?: number;
   readonly ability: boolean;
   readonly weaponId: string;
   readonly targetX: number;
@@ -70,6 +78,21 @@ export interface RegionTravelResult {
   readonly region?: "mossvale" | "lowharbor" | "whispering_hollow" | "echoing_depths";
   readonly x?: number;
   readonly y?: number;
+}
+
+export interface HealRequestResult {
+  readonly requestId: number;
+  readonly accepted: boolean;
+  readonly hp?: number;
+  readonly maxHp?: number;
+}
+
+// Independent from healing: shield restoration never touches HP and vice versa.
+export interface ShieldRequestResult {
+  readonly requestId: number;
+  readonly accepted: boolean;
+  readonly shield?: number;
+  readonly maxShield?: number;
 }
 
 export interface MossvaleRoomSnapshot {

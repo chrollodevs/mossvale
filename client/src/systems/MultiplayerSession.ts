@@ -11,6 +11,8 @@ import {
   type CopperProgressMessage,
   type CopperReadyState,
   type CopperSyncResult,
+  type HealRequestResult,
+  type ShieldRequestResult,
   type MossvaleRoomSnapshot,
   type NetworkPlayerSnapshot,
   type PvpAttackEvent,
@@ -58,9 +60,13 @@ export class MultiplayerSession {
   private claimRequestId = 0;
   private travelRequestId = 0;
   private attackRequestId = 0;
+  private healRequestId = 0;
+  private shieldRequestId = 0;
   private lastServerHealth: { readonly hp: number; readonly maxHp: number } | null = null;
   private readonly pendingStationClaims = new Map<number, (result: CopperClaimResult) => void>();
   private readonly pendingTravelRequests = new Map<number, (result: RegionTravelResult) => void>();
+  private readonly pendingHealRequests = new Map<number, (result: HealRequestResult) => void>();
+  private readonly pendingShieldRequests = new Map<number, (result: ShieldRequestResult) => void>();
   private readonly playerListeners = new Set<(players: readonly ConnectedPlayer[], ownSessionId: string) => void>();
   private readonly pvpListeners = new Set<(event: PvpImpactEvent) => void>();
   private readonly pvpAttackListeners = new Set<(event: PvpAttackEvent) => void>();
@@ -313,12 +319,56 @@ export class MultiplayerSession {
     this.room?.send("combat:enemy-attack", { enemyId, ability });
   }
 
-  sendHeal(amount: number): void {
-    if (Number.isInteger(amount) && amount > 0) this.room?.send("character:heal", { amount });
+  sendHeal(amount: number): Promise<HealRequestResult> {
+    const room = this.room;
+    if (room === null || !Number.isInteger(amount) || amount <= 0) {
+      return Promise.resolve({ requestId: 0, accepted: true });
+    }
+    const requestId = ++this.healRequestId;
+    return new Promise((resolve) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingHealRequests.delete(requestId);
+        resolve({ requestId, accepted: false });
+      }, 1_500);
+      this.pendingHealRequests.set(requestId, (result) => {
+        window.clearTimeout(timeout);
+        resolve(result);
+      });
+      room.send("character:heal", { amount, requestId });
+    });
+  }
+
+  // Independent from sendHeal: shield restoration never carries or returns HP.
+  sendShield(amount: number): Promise<ShieldRequestResult> {
+    const room = this.room;
+    if (room === null || !Number.isInteger(amount) || amount <= 0) {
+      return Promise.resolve({ requestId: 0, accepted: true });
+    }
+    const requestId = ++this.shieldRequestId;
+    return new Promise((resolve) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingShieldRequests.delete(requestId);
+        resolve({ requestId, accepted: false });
+      }, 1_500);
+      this.pendingShieldRequests.set(requestId, (result) => {
+        window.clearTimeout(timeout);
+        resolve(result);
+      });
+      room.send("character:shield", { amount, requestId });
+    });
   }
 
   sendEnemyUnlock(ids: readonly string[]): void {
     if (ids.length > 0) this.room?.send("enemy:unlock", { ids });
+  }
+
+  // Live cosmetic sync: the server validates and stores appearanceId + cape,
+  // then the authoritative values reach every other player via the snapshot.
+  updateAppearance(appearanceId: string, capeId: string | null = null): void {
+    this.room?.send("character:appearance", {
+      appearanceId,
+      equippedCapeId: capeId ?? "",
+    });
   }
 
   // --- Replayable Gale Keeper finale transport ----------------------------
@@ -342,6 +392,8 @@ export class MultiplayerSession {
     this.lastServerHealth = null;
     this.resolvePendingClaims(false);
     this.resolvePendingTravel(false);
+    this.resolvePendingHeals(false);
+    this.resolvePendingShields(false);
     if (room !== null) await room.leave();
     this.onDisconnected("You left the Mossvale room.");
     this.players = [];
@@ -356,6 +408,8 @@ export class MultiplayerSession {
     this.lastServerHealth = null;
     this.resolvePendingClaims(false);
     this.resolvePendingTravel(false);
+    this.resolvePendingHeals(false);
+    this.resolvePendingShields(false);
     if (room !== null) void room.leave().catch((error: unknown) => {
       console.error("Could not leave the Mossvale room cleanly.", error);
     });
@@ -371,8 +425,20 @@ export class MultiplayerSession {
     this.room = room;
     this.ownSessionId = room.sessionId;
     this.sendAccumulator = 50;
-    room.onStateChange((state) => this.publishPlayers(state));
-    room.onMessage("copper:claim-result", (payload: unknown) => {
+    // Ignore any callback from a room that is no longer the active one. This
+    // prevents stale listeners on an old room (e.g. a leave still in flight
+    // during a rapid rejoin) from mutating the current session/scene.
+    const isCurrentRoom = (): boolean => this.room === room;
+    const onMessage = (type: string, handler: (payload: unknown) => void): void => {
+      room.onMessage(type, (payload: unknown) => {
+        if (!isCurrentRoom()) return;
+        handler(payload);
+      });
+    };
+    room.onStateChange((state) => {
+      if (isCurrentRoom()) this.publishPlayers(state);
+    });
+    onMessage("copper:claim-result", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const result = payload as Record<string, unknown>;
       if (!Number.isInteger(result.requestId) || typeof result.accepted !== "boolean") return;
@@ -386,7 +452,7 @@ export class MultiplayerSession {
       this.pendingStationClaims.get(result.requestId as number)?.(claim);
       this.pendingStationClaims.delete(result.requestId as number);
     });
-    room.onMessage("region:travel-result", (payload: unknown) => {
+    onMessage("region:travel-result", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const result = payload as Record<string, unknown>;
       if (!Number.isSafeInteger(result.requestId) || typeof result.accepted !== "boolean") return;
@@ -400,7 +466,33 @@ export class MultiplayerSession {
       this.pendingTravelRequests.get(response.requestId)?.(response);
       this.pendingTravelRequests.delete(response.requestId);
     });
-    room.onMessage("pvp:impact", (payload: unknown) => {
+    onMessage("character:heal-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const result = payload as Record<string, unknown>;
+      if (!Number.isSafeInteger(result.requestId) || typeof result.accepted !== "boolean") return;
+      const response: HealRequestResult = {
+        requestId: result.requestId as number,
+        accepted: result.accepted,
+        ...(typeof result.hp === "number" && Number.isFinite(result.hp) ? { hp: result.hp } : {}),
+        ...(typeof result.maxHp === "number" && Number.isFinite(result.maxHp) ? { maxHp: result.maxHp } : {}),
+      };
+      this.pendingHealRequests.get(response.requestId)?.(response);
+      this.pendingHealRequests.delete(response.requestId);
+    });
+    onMessage("character:shield-result", (payload: unknown) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const result = payload as Record<string, unknown>;
+      if (!Number.isSafeInteger(result.requestId) || typeof result.accepted !== "boolean") return;
+      const response: ShieldRequestResult = {
+        requestId: result.requestId as number,
+        accepted: result.accepted,
+        ...(typeof result.shield === "number" && Number.isFinite(result.shield) ? { shield: result.shield } : {}),
+        ...(typeof result.maxShield === "number" && Number.isFinite(result.maxShield) ? { maxShield: result.maxShield } : {}),
+      };
+      this.pendingShieldRequests.get(response.requestId)?.(response);
+      this.pendingShieldRequests.delete(response.requestId);
+    });
+    onMessage("pvp:impact", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.attackerId !== "string" || typeof value.targetId !== "string" ||
@@ -415,10 +507,14 @@ export class MultiplayerSession {
         targetX: value.targetX,
         targetY: value.targetY,
         killed: value.killed,
+        ...(typeof value.shieldAbsorbed === "number" && Number.isFinite(value.shieldAbsorbed) ? { shieldAbsorbed: value.shieldAbsorbed } : {}),
+        ...(typeof value.hpDamage === "number" && Number.isFinite(value.hpDamage) ? { hpDamage: value.hpDamage } : {}),
+        ...(typeof value.shield === "number" && Number.isFinite(value.shield) ? { shield: value.shield } : {}),
+        ...(typeof value.hp === "number" && Number.isFinite(value.hp) ? { hp: value.hp } : {}),
       };
       this.pvpListeners.forEach((listener) => listener(event));
     });
-    room.onMessage("pvp:attack", (payload: unknown) => {
+    onMessage("pvp:attack", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.attackerId !== "string" || typeof value.weaponId !== "string" ||
@@ -434,7 +530,7 @@ export class MultiplayerSession {
       };
       this.pvpAttackListeners.forEach((listener) => listener(attack));
     });
-    room.onMessage("copper:match", (payload: unknown) => {
+    onMessage("copper:match", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" || !Number.isSafeInteger(value.matchId) ||
@@ -452,7 +548,7 @@ export class MultiplayerSession {
       };
       this.copperMatchListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("copper:opponent", (payload: unknown) => {
+    onMessage("copper:opponent", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" || typeof value.sessionId !== "string" ||
@@ -481,7 +577,7 @@ export class MultiplayerSession {
       };
       this.copperOpponentListeners.forEach((listener) => listener(progress));
     });
-    room.onMessage("copper:order", (payload: unknown) => {
+    onMessage("copper:order", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" || typeof value.orderIndex !== "number" ||
@@ -501,7 +597,7 @@ export class MultiplayerSession {
       };
       this.copperOrderListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("copper:progress", (payload: unknown) => {
+    onMessage("copper:progress", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" ||
@@ -526,7 +622,7 @@ export class MultiplayerSession {
       };
       this.copperProgressListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("copper:results", (payload: unknown) => {
+    onMessage("copper:results", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" || !Array.isArray(value.players) ||
@@ -538,7 +634,7 @@ export class MultiplayerSession {
       };
       this.copperResultsListeners.forEach((listener) => listener(results));
     });
-    room.onMessage("copper:aborted", (payload: unknown) => {
+    onMessage("copper:aborted", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.matchId !== "number" ||
@@ -546,7 +642,7 @@ export class MultiplayerSession {
       const aborted: CopperMatchAborted = { matchId: value.matchId, reason: value.reason };
       this.copperAbortedListeners.forEach((listener) => listener(aborted));
     });
-    room.onMessage("copper:sync-result", (payload: unknown) => {
+    onMessage("copper:sync-result", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.active !== "boolean") return;
@@ -559,14 +655,14 @@ export class MultiplayerSession {
       };
       this.copperSyncListeners.forEach((listener) => listener(result));
     });
-    room.onMessage("copper:ready-state", (payload: unknown) => {
+    onMessage("copper:ready-state", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.sessionId !== "string" || typeof value.ready !== "boolean") return;
       const state: CopperReadyState = { sessionId: value.sessionId, ready: value.ready };
       this.copperReadyListeners.forEach((listener) => listener(state));
     });
-    room.onMessage("enemy:snapshot", (payload: unknown) => {
+    onMessage("enemy:snapshot", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.region !== "string" || !Array.isArray(value.enemies)) return;
@@ -576,7 +672,7 @@ export class MultiplayerSession {
       };
       this.enemySnapshotListeners.forEach((listener) => listener(snapshot));
     });
-    room.onMessage("enemy:hit", (payload: unknown) => {
+    onMessage("enemy:hit", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.id !== "string" || typeof value.attackerId !== "string" ||
@@ -588,17 +684,21 @@ export class MultiplayerSession {
       };
       this.enemyHitListeners.forEach((listener) => listener(hit));
     });
-    room.onMessage("enemy:attack", (payload: unknown) => {
+    onMessage("enemy:attack", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.id !== "string" || typeof value.targetId !== "string" ||
         typeof value.damage !== "number" || typeof value.x !== "number" || typeof value.y !== "number") return;
       const attack: EnemyAttackMessage = {
         id: value.id, targetId: value.targetId, damage: value.damage, x: value.x, y: value.y,
+        ...(typeof value.shieldAbsorbed === "number" && Number.isFinite(value.shieldAbsorbed) ? { shieldAbsorbed: value.shieldAbsorbed } : {}),
+        ...(typeof value.hpDamage === "number" && Number.isFinite(value.hpDamage) ? { hpDamage: value.hpDamage } : {}),
+        ...(typeof value.shield === "number" && Number.isFinite(value.shield) ? { shield: value.shield } : {}),
+        ...(typeof value.hp === "number" && Number.isFinite(value.hp) ? { hp: value.hp } : {}),
       };
       this.enemyAttackListeners.forEach((listener) => listener(attack));
     });
-    room.onMessage("gale:state", (payload: unknown) => {
+    onMessage("gale:state", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.encounterId !== "number" || typeof value.phase !== "string" ||
@@ -612,28 +712,28 @@ export class MultiplayerSession {
       };
       this.galeStateListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("gale:cinematic-begin", (payload: unknown) => {
+    onMessage("gale:cinematic-begin", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.encounterId !== "number" || typeof value.serverTime !== "number") return;
       const message: GaleCinematicBeginMessage = { encounterId: value.encounterId, serverTime: value.serverTime };
       this.galeCinematicListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("gale:battle-begin", (payload: unknown) => {
+    onMessage("gale:battle-begin", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.encounterId !== "number" || typeof value.startAt !== "number" || typeof value.serverTime !== "number") return;
       const message: GaleBattleBeginMessage = { encounterId: value.encounterId, startAt: value.startAt, serverTime: value.serverTime };
       this.galeBattleListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("gale:victory", (payload: unknown) => {
+    onMessage("gale:victory", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.encounterId !== "number" || typeof value.rewardCoins !== "number") return;
       const message: GaleVictoryMessage = { encounterId: value.encounterId, rewardCoins: value.rewardCoins };
       this.galeVictoryListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("gale:aborted", (payload: unknown) => {
+    onMessage("gale:aborted", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.encounterId !== "number" ||
@@ -641,7 +741,7 @@ export class MultiplayerSession {
       const message: GaleEncounterAbortedMessage = { encounterId: value.encounterId, reason: value.reason };
       this.galeAbortedListeners.forEach((listener) => listener(message));
     });
-    room.onMessage("gale:sync-result", (payload: unknown) => {
+    onMessage("gale:sync-result", (payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const value = payload as Record<string, unknown>;
       if (typeof value.active !== "boolean") return;
@@ -658,6 +758,8 @@ export class MultiplayerSession {
       this.lastServerHealth = null;
       this.resolvePendingClaims(false);
       this.resolvePendingTravel(false);
+      this.resolvePendingHeals(false);
+      this.resolvePendingShields(false);
       const detail = reason?.trim();
       this.onDisconnected(detail ? `Disconnected from Mossvale (${code}): ${detail}` : `Disconnected from Mossvale (${code}).`);
       this.players = [];
@@ -705,6 +807,20 @@ export class MultiplayerSession {
       resolve({ requestId, accepted });
     }
     this.pendingTravelRequests.clear();
+  }
+
+  private resolvePendingHeals(accepted: boolean): void {
+    for (const [requestId, resolve] of this.pendingHealRequests) {
+      resolve({ requestId, accepted });
+    }
+    this.pendingHealRequests.clear();
+  }
+
+  private resolvePendingShields(accepted: boolean): void {
+    for (const [requestId, resolve] of this.pendingShieldRequests) {
+      resolve({ requestId, accepted });
+    }
+    this.pendingShieldRequests.clear();
   }
 
   private parseRoomId(value: string): string {

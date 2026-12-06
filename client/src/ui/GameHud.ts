@@ -303,6 +303,7 @@ const HUD_MARKUP = `
       <details class="menu-section menu-disclosure">
         <summary>Settings</summary>
         <p class="menu-note">Progress saves automatically to this browser.</p>
+        <button type="button" class="menu-new-game" data-customize-character hidden>Customize Character</button>
         <button type="button" class="menu-new-game" data-new-game>Start New Game</button>
       </details>
     </section>
@@ -351,6 +352,7 @@ export class GameHud {
   private readonly playerStatusBar: HTMLElement;
   private readonly worldClockPill: HTMLElement;
   private readonly newGameButton: HTMLButtonElement;
+  private readonly customizeCharacterButton: HTMLButtonElement;
   private readonly hpFill: HTMLElement;
   private readonly hpText: HTMLElement;
   private readonly equippedWeaponLabel: HTMLElement;
@@ -454,6 +456,7 @@ export class GameHud {
   private chestPlacementActive = false;
   private chestStorageUi: ChestStorageUiState | null = null;
   private onNewGame: (() => void) | null = null;
+  private onCustomizeCharacter: (() => void) | null = null;
   private inventoryReturnFocus: HTMLElement | null = null;
   private noticeTimer: number | null = null;
   private characterCreatorOpen = false;
@@ -546,6 +549,8 @@ export class GameHud {
       this.getRequiredElement<HTMLElement>("[data-world-clock]");
     this.newGameButton =
       this.getRequiredElement<HTMLButtonElement>("[data-new-game]");
+    this.customizeCharacterButton =
+      this.getRequiredElement<HTMLButtonElement>("[data-customize-character]");
     this.hpFill = this.getRequiredElement<HTMLElement>("[data-hp-fill]");
     this.hpText = this.getRequiredElement<HTMLElement>("[data-hp-text]");
     this.equippedWeaponLabel =
@@ -705,6 +710,12 @@ export class GameHud {
       if (this.onNewGame !== null) {
         this.setMenuOpen(false, false);
         this.onNewGame();
+      }
+    });
+    this.customizeCharacterButton.addEventListener("click", () => {
+      if (this.onCustomizeCharacter !== null) {
+        this.setMenuOpen(false, true);
+        this.onCustomizeCharacter();
       }
     });
     this.enabledInput.addEventListener("change", this.toggleMusic);
@@ -1035,7 +1046,7 @@ export class GameHud {
     this.shopCloseButton.focus();
   }
 
-  private readonly closeShop = (): void => {
+  readonly closeShop = (): void => {
     this.shopOpen = false;
     this.shopPanel.hidden = true;
     this.shopPanel.setAttribute("aria-hidden", "true");
@@ -1045,6 +1056,14 @@ export class GameHud {
 
   setNewGameHandler(onNewGame: () => void): void {
     this.onNewGame = onNewGame;
+  }
+
+  // Registers the in-game "Customize Character" entry. The button stays hidden
+  // until a scene with a live player provides a handler, so menus never expose a
+  // dead action. Only the top (customize) screen takes input while it is open.
+  setCustomizeCharacterHandler(onCustomize: (() => void) | null): void {
+    this.onCustomizeCharacter = onCustomize;
+    this.customizeCharacterButton.hidden = onCustomize === null;
   }
 
   updateEnvironmentStatus = (snapshot: EnvironmentSnapshot): void => {

@@ -14,6 +14,11 @@ import { getItemDefinition } from "./ItemDefinitions";
 import { PixelParticleSystem } from "./PixelParticleSystem";
 import { getWeaponDefinition } from "./WeaponDefinitions";
 
+// Mirrors the server's authoritative heal rate limit (ENEMY_HEAL_RATE_LIMIT_MS).
+// The client waits slightly longer to absorb clock/tick jitter so a request that
+// would be rejected by the server is caught locally before any item is consumed.
+export const HEAL_INTENT_COOLDOWN_MS = 220;
+
 export class CombatController {
   private readonly attackKey: Phaser.Input.Keyboard.Key;
   private readonly healKey: Phaser.Input.Keyboard.Key;
@@ -42,8 +47,8 @@ export class CombatController {
     private readonly onEnemyDefeated?: (enemy: EnemyEntity) => void,
     private readonly claimCurrencyReward?: (enemy: EnemyEntity) => number,
     private readonly onPlayerAttack?: (ability: boolean) => void,
-    private readonly onEnemyAttackIntent?: (enemyId: string, ability: boolean) => void,
-    private readonly onHealIntent?: (amount: number) => void,
+    private readonly onEnemyAttackIntent?: (enemyId: string, ability: boolean) => boolean,
+    private readonly onHealIntent?: (amount: number) => Promise<"accepted" | "rejected" | "cooldown" | "unavailable">,
   ) {
     this.particles = PixelParticleSystem.for(scene);
     const keyboard = scene.input.keyboard;
@@ -120,9 +125,9 @@ export class CombatController {
     }
   }
 
-  useHerbalSalve(
+  async useHerbalSalve(
     preferredItemId?: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb" | "small_health_potion",
-  ): void {
+  ): Promise<void> {
     if (this.combatState.currentHp >= this.combatState.maxHp) {
       this.showNotice("Your health is already full.");
       return;
@@ -139,29 +144,41 @@ export class CombatController {
         ? [preferredItemId]
         : ["herbal_salve", "small_health_potion", "spiced_skewer", "tavern_roast", "meadow_herb"];
 
-    let usedItem: "herbal_salve" | "tavern_roast" | "spiced_skewer" | "meadow_herb" | "small_health_potion" | null = null;
-    for (const candidate of candidates) {
-      if (this.inventory.remove(candidate, 1).ok) {
-        usedItem = candidate;
-        break;
-      }
-    }
-
+    // Peek (without consuming) so a rejected request never destroys the item.
+    const usedItem = candidates.find((candidate) => this.inventory.count(candidate) > 0) ?? null;
     if (usedItem === null) {
       this.showNotice("No healing supplies in pack. Brew salves or grill meat in town.");
       return;
     }
 
     const itemDef = getItemDefinition(usedItem);
-    if (this.onHealIntent !== undefined) {
-      // Multiplayer: healing is server-authoritative; request it and let the
-      // authoritative snapshot update HP (never locally overwrite damage).
-      this.onHealIntent(itemDef.healAmount ?? 45);
-      this.gameAudio.playUiConfirm();
-      this.spawnFloatingText(this.player.x, this.player.y - 38, `+${itemDef.healAmount ?? 45}`, "#9be3a0");
+    const healAmount = itemDef.healAmount ?? 45;
+
+    // Authoritative (multiplayer) requests are acknowledged by the server; the
+    // item is only consumed once the heal is actually accepted.
+    const dispatch = this.onHealIntent !== undefined ? await this.onHealIntent(healAmount) : "unavailable";
+    if (dispatch === "cooldown") {
+      this.showNotice("You need a moment before healing again.");
       return;
     }
-    const healed = this.combatState.heal(itemDef.healAmount ?? 45);
+    if (dispatch === "rejected") {
+      this.showNotice("Your healing was not applied. The salve was kept.");
+      return;
+    }
+
+    // Commit: consume exactly one unit only once the heal will resolve.
+    if (!this.inventory.remove(usedItem, 1).ok) {
+      return;
+    }
+
+    if (dispatch === "accepted") {
+      // Multiplayer: the server owns HP; the authoritative snapshot applies it.
+      this.gameAudio.playUiConfirm();
+      this.spawnFloatingText(this.player.x, this.player.y - 38, `+${healAmount}`, "#9be3a0");
+      return;
+    }
+
+    const healed = this.combatState.heal(healAmount);
     this.gameAudio.playUiConfirm();
     this.spawnFloatingText(this.player.x, this.player.y - 38, `+${healed}`, "#9be3a0");
   }
@@ -239,8 +256,7 @@ export class CombatController {
         if (weapon.impactRadius !== undefined) {
           this.spawnHeavyImpact(enemy.x, enemy.y + 4, weapon.impactRadius, weapon.swingColor);
         }
-        if (this.onEnemyAttackIntent !== undefined) {
-          this.onEnemyAttackIntent(enemy.spawn.id, false);
+        if (this.onEnemyAttackIntent?.(enemy.spawn.id, false) === true) {
           this.awardWeaponMastery(weapon.id, 1);
           continue;
         }
@@ -309,8 +325,7 @@ export class CombatController {
         this.gameAudio.playMeleeHit(weapon.attackStyle, this.enemySoundMaterial(enemy));
         this.spawnFloatingText(enemy.x, enemy.y - 38, `-${damage}`, "#f7e09c");
         this.spawnPixelBurst(enemy.x, enemy.y - 18, weapon.swingColor, 11, 20);
-        if (this.onEnemyAttackIntent !== undefined) {
-          this.onEnemyAttackIntent(enemy.spawn.id, true);
+        if (this.onEnemyAttackIntent?.(enemy.spawn.id, true) === true) {
           this.awardWeaponMastery(weapon.id, 2);
           continue;
         }
@@ -423,11 +438,23 @@ export class CombatController {
     this.gameAudio.playMeleeHit("slice", "flesh");
   }
 
-  applyEnemyHitFeedback(damage: number, from: { readonly x: number; readonly y: number }): void {
+  applyEnemyHitFeedback(
+    damage: number,
+    from: { readonly x: number; readonly y: number },
+    shieldAbsorbed = 0,
+    hpDamage = damage,
+  ): void {
     const time = this.scene.time.now;
     this.gameAudio.playPlayerHit();
     this.player.playAction("hit", time);
-    this.spawnFloatingText(this.player.x, this.player.y - 40, `-${damage}`, "#f07c67");
+    // Authoritative split: show absorbed shield (blue) and HP loss (red)
+    // separately. With zero shield this is identical to the previous behaviour.
+    if (shieldAbsorbed > 0) {
+      this.spawnFloatingText(this.player.x, this.player.y - 40, `-${shieldAbsorbed}`, "#7fd4ff");
+    }
+    if (hpDamage > 0) {
+      this.spawnFloatingText(this.player.x, this.player.y - 40 - (shieldAbsorbed > 0 ? 14 : 0), `-${hpDamage}`, "#f07c67");
+    }
     const impactDirection = Phaser.Math.Angle.Between(from.x, from.y, this.player.x, this.player.y);
     this.spawnPixelBurst(this.player.x, this.player.y - 20, 0xf07c67, 8, 18, impactDirection);
     const kb = computeKnockbackVelocity(from, this.player, 185);

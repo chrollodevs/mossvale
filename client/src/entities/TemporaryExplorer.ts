@@ -147,13 +147,21 @@ export class TemporaryExplorer extends Phaser.Physics.Arcade.Sprite {
   setEquipment(weaponId: WeaponId | null, capeId: CapeId | null): void {
     if (this.equippedWeaponId === weaponId && this.equippedCapeId === capeId) return;
     this.equippedWeaponId = weaponId;
-    this.equippedCapeId = capeId;
     const weaponTexture = weaponId === null ? undefined : getWeaponDefinition(weaponId).heldTextureKey;
     if (weaponTexture !== undefined && this.scene.textures.exists(weaponTexture)) {
       this.heldWeapon.setTexture(weaponTexture, 0).setVisible(false);
     } else {
       this.heldWeapon.setVisible(false);
     }
+    this.setCape(capeId);
+    this.syncEquipment(0);
+  }
+
+  // Cape-only update (used for remote players so their snapshot cape shows
+  // without disturbing the weapon layer). No-op when unchanged.
+  setCape(capeId: CapeId | null): void {
+    if (this.equippedCapeId === capeId) return;
+    this.equippedCapeId = capeId;
     const capeDefinition = capeId === null ? undefined : CAPE_DEFINITIONS[capeId];
     if (capeDefinition !== undefined && this.scene.textures.exists(capeDefinition.textureKey)) {
       this.cape.setTexture(capeDefinition.textureKey, 0).setVisible(true);

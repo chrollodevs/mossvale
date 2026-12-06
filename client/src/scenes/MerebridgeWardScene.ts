@@ -121,6 +121,7 @@ export class MerebridgeWardScene extends Phaser.Scene {
 
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     this.player = new TemporaryExplorer(this, 250, 430, input.profile.appearanceId);
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     this.nameplate = new CharacterNameplate(this, this.player, input.profile.name);
     this.outsideCollider = this.physics.add.collider(this.player, this.outsideBlockers);
 

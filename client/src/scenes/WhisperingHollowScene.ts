@@ -8,12 +8,13 @@ import { TemporaryExplorer } from "../entities/TemporaryExplorer";
 import {
   isCharacterProfile,
   type CharacterProfile,
+  type PlayerAppearanceId,
 } from "../systems/CharacterProfile";
-import { CombatController } from "../systems/CombatController";
+import { CombatController, HEAL_INTENT_COOLDOWN_MS } from "../systems/CombatController";
 import { FootstepEffects } from "../systems/FootstepEffects";
 import { PlayerCombatState } from "../systems/CombatMath";
 import { CurrencyWallet } from "../systems/EconomySystem";
-import type { CapeId } from "../systems/CosmeticDefinitions";
+import { capeIdFromId, type CapeId } from "../systems/CosmeticDefinitions";
 import { EnvironmentMotion } from "../systems/EnvironmentMotion";
 import { GatheringSystem, type GatherableResource } from "../systems/GatheringSystem";
 import { InteractionSystem } from "../systems/InteractionSystem";
@@ -22,6 +23,7 @@ import { getItemDefinition, type ItemId } from "../systems/ItemDefinitions";
 import { PlayerMovement } from "../systems/PlayerMovement";
 import { MultiplayerSession, type ConnectedPlayer } from "../systems/MultiplayerSession";
 import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
+import { openInGameCustomization } from "../systems/InGameCustomization";
 import type {
   EnemyAttackMessage,
   EnemyHitMessage,
@@ -50,6 +52,7 @@ export interface WhisperingHollowLaunchData {
   readonly environment: WorldEnvironmentSystem;
   readonly onUnlockCrystalLantern: () => void;
   readonly onSave: () => void;
+  readonly onCustomizePersist: (appearanceId: PlayerAppearanceId, capeId: CapeId | null) => void;
   readonly onLeaveToMossvale: (x?: number, y?: number) => void;
   readonly onRegionChanged: (region: RegionId) => void;
   readonly multiplayer: MultiplayerSession;
@@ -90,6 +93,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
   private interactions!: InteractionSystem;
   private gathering!: GatheringSystem;
   private combat!: CombatController;
+  private lastHealIntentAt = -Infinity;
   private weatherOverlay!: WeatherOverlay;
   private motion!: EnvironmentMotion;
   private enemies: EnemyEntity[] = [];
@@ -141,6 +145,24 @@ export class WhisperingHollowScene extends Phaser.Scene {
       data.profile.appearanceId,
     );
     this.player.setEquipment(data.combatState.weaponId, data.getEquippedCapeId());
+    data.hud.setCustomizeCharacterHandler(() => openInGameCustomization({
+      scene: this,
+      hud: data.hud,
+      player: this.player,
+      profile: data.profile,
+      getWeaponId: () => data.combatState.weaponId,
+      getEquippedCapeId: () => data.getEquippedCapeId(),
+      onPersist: data.onCustomizePersist,
+    }));
+    this.events.on(Phaser.Scenes.Events.RESUME, () => {
+      const d = this.launchData;
+      d.hud.setCustomizeCharacterHandler(() => openInGameCustomization({
+        scene: this, hud: d.hud, player: this.player, profile: d.profile,
+        getWeaponId: () => d.combatState.weaponId,
+        getEquippedCapeId: () => d.getEquippedCapeId(),
+        onPersist: d.onCustomizePersist,
+      }));
+    });
     this.playerNameplate = new CharacterNameplate(
       this,
       this.player,
@@ -228,12 +250,19 @@ export class WhisperingHollowScene extends Phaser.Scene {
         ? enemy.archetype.rewardCoins
         : 0,
       (ability) => data.multiplayer.requestPvpAttack(ability),
-      data.multiplayer.isConnected
-        ? (enemyId, ability) => data.multiplayer.sendEnemyAttack(enemyId, ability)
-        : undefined,
-      data.multiplayer.isConnected
-        ? (amount: number) => data.multiplayer.sendHeal(amount)
-        : undefined,
+      (enemyId: string, ability: boolean) => {
+        if (!data.multiplayer.isConnected) return false;
+        data.multiplayer.sendEnemyAttack(enemyId, ability);
+        return true;
+      },
+      async (amount: number) => {
+        if (!data.multiplayer.isConnected) return "unavailable";
+        const now = this.time.now;
+        if (now - this.lastHealIntentAt < HEAL_INTENT_COOLDOWN_MS) return "cooldown";
+        this.lastHealIntentAt = now;
+        const result = await data.multiplayer.sendHeal(amount);
+        return result.accepted ? "accepted" : "rejected";
+      },
     );
     this.enemyUnsubscribers.push(
       data.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
@@ -1195,6 +1224,13 @@ export class WhisperingHollowScene extends Phaser.Scene {
       seen.add(state.id);
       this.remoteEnemyRegions.set(state.id, state.region);
       let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy !== undefined && !enemy.isRemote) {
+        // A locally-simulated enemy with this id must not keep running local AI
+        // under server authority; recreate it as remote from the snapshot.
+        enemy.dispose();
+        this.enemies.splice(this.enemies.indexOf(enemy), 1);
+        enemy = undefined;
+      }
       if (enemy === undefined) {
         enemy = new EnemyEntity(
           this,
@@ -1226,7 +1262,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
 
   private applyEnemyAttack(attack: EnemyAttackMessage): void {
     if (attack.targetId !== this.launchData.ownSessionId) return;
-    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y }, attack.shieldAbsorbed ?? 0, attack.hpDamage ?? attack.damage);
   }
 
   private updateRemotePlayers(players: readonly ConnectedPlayer[], ownSessionId: string): void {
@@ -1256,6 +1292,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
         remote.snapshot = connected.state;
         remote.label.setText(connected.state.name);
       }
+      remote.sprite.setCape(capeIdFromId(connected.state.equippedCapeId));
     }
     for (const [sessionId, remote] of this.remotePlayers) {
       if (seen.has(sessionId)) continue;
@@ -1276,6 +1313,7 @@ export class WhisperingHollowScene extends Phaser.Scene {
   }
 
   private handleShutdown(): void {
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     this.unsubscribePlayers?.();
     this.unsubscribePlayers = null;
     this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());

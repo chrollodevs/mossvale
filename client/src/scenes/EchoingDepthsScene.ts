@@ -5,12 +5,13 @@ import { SoundtrackController } from "../audio/SoundtrackController";
 import { CharacterNameplate } from "../entities/CharacterNameplate";
 import { EnemyEntity } from "../entities/EnemyEntity";
 import { TemporaryExplorer } from "../entities/TemporaryExplorer";
-import { isCharacterProfile, type CharacterProfile } from "../systems/CharacterProfile";
-import { CombatController } from "../systems/CombatController";
+import { isCharacterProfile, type CharacterProfile, type PlayerAppearanceId } from "../systems/CharacterProfile";
+import { openInGameCustomization } from "../systems/InGameCustomization";
+import { CombatController, HEAL_INTENT_COOLDOWN_MS } from "../systems/CombatController";
 import { FootstepEffects } from "../systems/FootstepEffects";
 import { PlayerCombatState } from "../systems/CombatMath";
 import { CurrencyWallet } from "../systems/EconomySystem";
-import type { CapeId } from "../systems/CosmeticDefinitions";
+import { capeIdFromId, type CapeId } from "../systems/CosmeticDefinitions";
 import { InteractionSystem, type InteractionTarget } from "../systems/InteractionSystem";
 import { Inventory } from "../systems/Inventory";
 import { ItemId } from "../systems/ItemDefinitions";
@@ -42,6 +43,7 @@ interface EchoingDepthsLaunchData {
   readonly storyChapter: StoryChapter;
   readonly environment: WorldEnvironmentSystem;
   readonly onSave: () => void;
+  readonly onCustomizePersist: (appearanceId: PlayerAppearanceId, capeId: CapeId | null) => void;
   readonly onRegionChanged: (region: "whispering_hollow" | "echoing_depths") => void;
   readonly onReturnToHollow: (x?: number, y?: number) => void;
   readonly multiplayer: MultiplayerSession;
@@ -87,6 +89,7 @@ export class EchoingDepthsScene extends Phaser.Scene {
   private movement!: PlayerMovement;
   private interactions!: InteractionSystem;
   private combat!: CombatController;
+  private lastHealIntentAt = -Infinity;
   private weather!: WeatherOverlay;
   private enemies: EnemyEntity[] = [];
   private transitioning = false;
@@ -164,6 +167,15 @@ export class EchoingDepthsScene extends Phaser.Scene {
     const spawn = input.spawn ?? ENTRY;
     this.player = new TemporaryExplorer(this, spawn.x, spawn.y, input.profile.appearanceId);
     this.player.setEquipment(input.combatState.weaponId, input.getEquippedCapeId());
+    input.hud.setCustomizeCharacterHandler(() => openInGameCustomization({
+      scene: this,
+      hud: input.hud,
+      player: this.player,
+      profile: input.profile,
+      getWeaponId: () => input.combatState.weaponId,
+      getEquippedCapeId: () => input.getEquippedCapeId(),
+      onPersist: input.onCustomizePersist,
+    }));
     this.nameplate = new CharacterNameplate(this, this.player, input.profile.name);
     this.physics.add.collider(this.player, this.blockers);
     this.physics.add.existing(this.northWallCollision, true);
@@ -238,12 +250,19 @@ export class EchoingDepthsScene extends Phaser.Scene {
       (enemy) => enemy.isRematch ? 0 : input.wallet.claimReward(`enemy:${enemy.spawn.id}`, enemy.archetype.rewardCoins)
         ? enemy.archetype.rewardCoins : 0,
       (ability) => input.multiplayer.requestPvpAttack(ability),
-      input.multiplayer.isConnected
-        ? (enemyId, ability) => input.multiplayer.sendEnemyAttack(enemyId, ability)
-        : undefined,
-      input.multiplayer.isConnected
-        ? (amount: number) => input.multiplayer.sendHeal(amount)
-        : undefined,
+      (enemyId: string, ability: boolean) => {
+        if (!input.multiplayer.isConnected) return false;
+        input.multiplayer.sendEnemyAttack(enemyId, ability);
+        return true;
+      },
+      async (amount: number) => {
+        if (!input.multiplayer.isConnected) return "unavailable";
+        const now = this.time.now;
+        if (now - this.lastHealIntentAt < HEAL_INTENT_COOLDOWN_MS) return "cooldown";
+        this.lastHealIntentAt = now;
+        const result = await input.multiplayer.sendHeal(amount);
+        return result.accepted ? "accepted" : "rejected";
+      },
     );
     this.enemyUnsubscribers.push(
       input.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
@@ -650,6 +669,13 @@ export class EchoingDepthsScene extends Phaser.Scene {
       seen.add(state.id);
       this.remoteEnemyRegions.set(state.id, state.region);
       let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy !== undefined && !enemy.isRemote) {
+        // A locally-simulated enemy with this id must not keep running local AI
+        // under server authority; recreate it as remote from the snapshot.
+        enemy.dispose();
+        this.enemies.splice(this.enemies.indexOf(enemy), 1);
+        enemy = undefined;
+      }
       if (enemy === undefined) {
         enemy = new EnemyEntity(
           this,
@@ -688,7 +714,7 @@ export class EchoingDepthsScene extends Phaser.Scene {
 
   private applyEnemyAttack(attack: EnemyAttackMessage): void {
     if (attack.targetId !== this.launchData.ownSessionId) return;
-    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y }, attack.shieldAbsorbed ?? 0, attack.hpDamage ?? attack.damage);
   }
 
   private createBossBars(): void {
@@ -738,6 +764,7 @@ export class EchoingDepthsScene extends Phaser.Scene {
   }
 
   private handleShutdown(): void {
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());
     this.enemyUnsubscribers.length = 0;
     if (this.remoteEnemiesInitialized) {

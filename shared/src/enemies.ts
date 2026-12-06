@@ -175,6 +175,12 @@ export interface EnemyAttackMessage {
   readonly id: string;
   readonly targetId: string;
   readonly damage: number;
+  // Authoritative shield split. Optional for backward compatibility; when
+  // absent the client treats the whole hit as HP damage (zero-shield behaviour).
+  readonly shieldAbsorbed?: number;
+  readonly hpDamage?: number;
+  readonly shield?: number;
+  readonly hp?: number;
   readonly x: number;
   readonly y: number;
 }

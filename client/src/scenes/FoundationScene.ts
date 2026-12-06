@@ -12,7 +12,7 @@ import { BridgeKeeper } from "../entities/BridgeKeeper";
 import { EnemyEntity } from "../entities/EnemyEntity";
 import { StoryNpc } from "../entities/StoryNpc";
 import { TemporaryExplorer } from "../entities/TemporaryExplorer";
-import type { CapeId } from "../systems/CosmeticDefinitions";
+import { capeIdFromId, type CapeId } from "../systems/CosmeticDefinitions";
 import {
   CHARACTER_PROFILE_STORAGE_KEY,
   DEFAULT_APPEARANCE_ID,
@@ -22,7 +22,8 @@ import {
   type CharacterProfile,
   type PlayerAppearanceId,
 } from "../systems/CharacterProfile";
-import { CombatController } from "../systems/CombatController";
+import { openInGameCustomization } from "../systems/InGameCustomization";
+import { CombatController, HEAL_INTENT_COOLDOWN_MS } from "../systems/CombatController";
 import { CharacterChatter, type ChatterSpeaker } from "../systems/CharacterChatter";
 import { PlayerCombatState } from "../systems/CombatMath";
 import { CurrencyWallet } from "../systems/EconomySystem";
@@ -108,6 +109,7 @@ export class FoundationScene extends Phaser.Scene {
   private wallet!: CurrencyWallet;
   private combatState!: PlayerCombatState;
   private combat!: CombatController;
+  private lastHealIntentAt = -Infinity;
   private environment!: WorldEnvironmentSystem;
   private weatherOverlay!: WeatherOverlay;
   private enemies: EnemyEntity[] = [];
@@ -439,6 +441,11 @@ export class FoundationScene extends Phaser.Scene {
       this.persistProgress();
     });
     this.hud.setNewGameHandler(this.handleNewGame);
+    this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
+    // Re-assert after a slept region wakes so the shared HUD keeps a live handler.
+    this.events.on(Phaser.Scenes.Events.RESUME, () => {
+      this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
+    });
     const initialPhase = this.environment.getSnapshot().phase;
     this.pella.syncToPhase(initialPhase);
     this.ambientNpcs.forEach((npc) => npc.syncToPhase(initialPhase));
@@ -503,12 +510,19 @@ export class FoundationScene extends Phaser.Scene {
       },
       (enemy) => this.claimEnemyReward(enemy),
       (ability) => this.multiplayer.requestPvpAttack(ability),
-      this.multiplayer.isConnected
-        ? (enemyId, ability) => this.multiplayer.sendEnemyAttack(enemyId, ability)
-        : undefined,
-      this.multiplayer.isConnected
-        ? (amount: number) => this.multiplayer.sendHeal(amount)
-        : undefined,
+      (enemyId: string, ability: boolean) => {
+        if (!this.multiplayer.isConnected) return false;
+        this.multiplayer.sendEnemyAttack(enemyId, ability);
+        return true;
+      },
+      async (amount: number) => {
+        if (!this.multiplayer.isConnected) return "unavailable";
+        const now = this.time.now;
+        if (now - this.lastHealIntentAt < HEAL_INTENT_COOLDOWN_MS) return "cooldown";
+        this.lastHealIntentAt = now;
+        const result = await this.multiplayer.sendHeal(amount);
+        return result.accepted ? "accepted" : "rejected";
+      },
     );
     this.enemyUnsubscribers.push(
       this.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
@@ -1069,6 +1083,11 @@ export class FoundationScene extends Phaser.Scene {
     else this.ownedAppearanceIds = [...new Set([...this.ownedAppearanceIds, offer.appearanceId])];
     this.hud.setClothingOwnership(this.ownedCapeIds, this.ownedAppearanceIds, this.handleTailorPurchase);
     this.persistProgress();
+    // Offer an immediate, explicit equip: close the shop and open the creator so
+    // the player can wear the new piece now. Nothing is auto-equipped; the change
+    // only applies if they choose it and save.
+    this.hud.closeShop();
+    this.openInGameCustomization();
   };
 
   private showMainMenu(): void {
@@ -1105,6 +1124,34 @@ export class FoundationScene extends Phaser.Scene {
       (capeId) => this.player.setEquipment(this.combatState.weaponId, capeId),
       () => this.showMainMenu(),
     );
+  }
+
+  // Persist a live cosmetic change from any scene that shares this profile.
+  private readonly persistCustomization = (
+    appearanceId: PlayerAppearanceId,
+    capeId: CapeId | null,
+  ): void => {
+    if (this.profile !== null) {
+      (this.profile as { appearanceId: PlayerAppearanceId }).appearanceId = appearanceId;
+    }
+    this.equippedCapeId = capeId;
+    this.persistProgress();
+    this.multiplayer.updateAppearance(appearanceId, capeId);
+  };
+
+  // In-game entry (menu → Customize) that edits the live Mossvale player.
+  private openInGameCustomization(): void {
+    const profile = this.profile;
+    if (profile === null) return;
+    openInGameCustomization({
+      scene: this,
+      hud: this.hud,
+      player: this.player,
+      profile,
+      getWeaponId: () => this.combatState.weaponId,
+      getEquippedCapeId: () => this.equippedCapeId,
+      onPersist: this.persistCustomization,
+    });
   }
 
   private readonly updateStoryState = (): void => {
@@ -1398,6 +1445,7 @@ export class FoundationScene extends Phaser.Scene {
   };
 
   private returnFromHouse(position: { readonly x: number; readonly y: number }): void {
+    this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
     this.player.setPosition(position.x, position.y);
     const body = this.player.body;
     if (!(body instanceof Phaser.Physics.Arcade.Body)) {
@@ -1718,6 +1766,7 @@ export class FoundationScene extends Phaser.Scene {
             }
           },
           onSave: () => this.persistProgress(),
+          onCustomizePersist: this.persistCustomization,
           onLeaveToMossvale: (x?: number, y?: number) => this.returnFromWhisperingHollow(x, y),
           onRegionChanged: (region: RegionId) => {
             this.currentRegion = region;
@@ -1762,6 +1811,7 @@ export class FoundationScene extends Phaser.Scene {
   private returnFromWhisperingHollow(x?: number, y?: number): void {
     this.transitioningRegion = false;
     this.currentRegion = "mossvale";
+    this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
     const hasPosition = typeof x === "number" && typeof y === "number";
     const px = hasPosition ? x : 2425;
     const py = hasPosition ? y : 380;
@@ -1886,6 +1936,7 @@ export class FoundationScene extends Phaser.Scene {
         getEquippedCapeId: () => this.equippedCapeId,
         storyChapter: this.storyChapter,
         onSave: () => this.persistProgress(),
+        onCustomizePersist: this.persistCustomization,
         onReturn: (position?: { readonly x: number; readonly y: number }) => this.returnFromLowharbor(position),
         onUnlockCrystalLantern: () => {
           if (!this.unlockedFurniture.includes("crystal_lantern")) {
@@ -1901,6 +1952,7 @@ export class FoundationScene extends Phaser.Scene {
   private returnFromLowharbor(position?: { readonly x: number; readonly y: number }): void {
     this.transitioningRegion = false;
     this.currentRegion = "mossvale";
+    this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
     this.soundtrack.setCombatEncounter(false);
     this.soundtrack.setZone("village");
     const x = position?.x ?? MOSSVALE_COASTAL_STOP.x + 78;
@@ -1918,6 +1970,7 @@ export class FoundationScene extends Phaser.Scene {
   private returnFromMerebridgeWard(): void {
     this.transitioningRegion = false;
     this.currentRegion = "mossvale";
+    this.hud.setCustomizeCharacterHandler(() => this.openInGameCustomization());
     this.player.setPosition(230, 410);
     const body = this.player.body;
     if (body instanceof Phaser.Physics.Arcade.Body) body.reset(230, 410);
@@ -1976,6 +2029,13 @@ export class FoundationScene extends Phaser.Scene {
       seen.add(state.id);
       this.remoteEnemyRegions.set(state.id, state.region);
       let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy !== undefined && !enemy.isRemote) {
+        // A locally-simulated enemy with this id must not keep running local AI
+        // under server authority; recreate it as remote from the snapshot.
+        enemy.dispose();
+        this.enemies.splice(this.enemies.indexOf(enemy), 1);
+        enemy = undefined;
+      }
       if (enemy === undefined) {
         enemy = new EnemyEntity(
           this,
@@ -2006,7 +2066,7 @@ export class FoundationScene extends Phaser.Scene {
 
   private applyEnemyAttack(attack: EnemyAttackMessage): void {
     if (attack.targetId !== this.multiplayer.sessionId) return;
-    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y }, attack.shieldAbsorbed ?? 0, attack.hpDamage ?? attack.damage);
   }
 
   private updateMultiplayerPlayers(
@@ -2024,7 +2084,7 @@ export class FoundationScene extends Phaser.Scene {
           if (body instanceof Phaser.Physics.Arcade.Body) body.reset(own.state.x, own.state.y);
           this.networkSpawnSession = ownSessionId;
         }
-        this.combatState.applyServerHealth(own.state.hp, own.state.maxHp);
+        this.combatState.applyServerHealth(own.state.hp, own.state.maxHp, own.state.shield, own.state.maxShield);
         this.networkPlayerDead = own.state.dead;
         if (respawned && this.currentRegion !== "lowharbor") {
           this.hud.showNotice("You wake at your own cottage, with your belongings intact.");
@@ -2061,6 +2121,7 @@ export class FoundationScene extends Phaser.Scene {
         remote.snapshot = connected.state;
         remote.label.setText(connected.state.name);
       }
+      remote.sprite.setCape(capeIdFromId(connected.state.equippedCapeId));
     }
 
     for (const [sessionId, remote] of this.remotePlayers) {

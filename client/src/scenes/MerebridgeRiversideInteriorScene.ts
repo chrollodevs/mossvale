@@ -44,6 +44,7 @@ export class MerebridgeRiversideInteriorScene extends Phaser.Scene {
   create(input?: unknown): void {
     if (!isLaunchData(input)) throw new Error("Riverside House needs the current player profile.");
     this.launchData = input;
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     createHouseInteriorTextures(this);
     this.physics.world.setBounds(0, 0, 960, 540);
     this.cameras.main.setBounds(0, 0, 960, 540).setBackgroundColor("#30271f");

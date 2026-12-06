@@ -86,6 +86,8 @@ export function computeKnockbackVelocity(
 export class PlayerCombatState {
   private hp: number;
   private _maxHp: number;
+  private _shield = 0;
+  private _maxShield = 0;
   private equippedWeaponId: WeaponId = STARTER_WEAPON_ID;
   private lastAttackTime = -Infinity;
   private invulnerableUntil = -Infinity;
@@ -106,6 +108,14 @@ export class PlayerCombatState {
 
   get currentHp(): number {
     return this.hp;
+  }
+
+  get currentShield(): number {
+    return this._shield;
+  }
+
+  get maxShield(): number {
+    return this._maxShield;
   }
 
   get weaponId(): WeaponId {
@@ -186,14 +196,47 @@ export class PlayerCombatState {
     return healed;
   }
 
-  applyServerHealth(hp: number, maxHp: number): void {
+  applyServerHealth(hp: number, maxHp: number, shield?: number, maxShield?: number): void {
     if (!Number.isFinite(hp) || !Number.isFinite(maxHp)) return;
     const nextMax = Math.max(1, Math.round(maxHp));
     const nextHp = Math.max(0, Math.min(nextMax, Math.round(hp)));
-    if (nextMax === this._maxHp && nextHp === this.hp) return;
+    // Shield is optional so existing two-argument callers keep working; when
+    // provided it is sanitized identically to the standalone shield applier.
+    const nextShield = this.sanitizeShield(shield, this._shield);
+    const nextMaxShield = this.sanitizeMaxShield(maxShield, this._maxShield);
+    const clampedShield = Math.min(nextShield, nextMaxShield);
+    if (nextMax === this._maxHp && nextHp === this.hp &&
+      clampedShield === this._shield && nextMaxShield === this._maxShield) return;
     this._maxHp = nextMax;
     this.hp = nextHp;
+    this._maxShield = nextMaxShield;
+    this._shield = clampedShield;
     this.notify();
+  }
+
+  /**
+   * Authoritative server shield state. This is the only way shield changes on
+   * the client; there is no local mutation path, so stale client values can
+   * never overwrite the server. Non-finite input is ignored (keeps current),
+   * and the result is always clamped into [0, maxShield].
+   */
+  applyServerShield(shield: number, maxShield: number): void {
+    const nextMaxShield = this.sanitizeMaxShield(maxShield, this._maxShield);
+    const nextShield = Math.min(this.sanitizeShield(shield, this._shield), nextMaxShield);
+    if (nextShield === this._shield && nextMaxShield === this._maxShield) return;
+    this._maxShield = nextMaxShield;
+    this._shield = nextShield;
+    this.notify();
+  }
+
+  private sanitizeMaxShield(value: number | undefined, fallback: number): number {
+    if (value === undefined || !Number.isFinite(value)) return fallback;
+    return Math.max(0, Math.round(value));
+  }
+
+  private sanitizeShield(value: number | undefined, fallback: number): number {
+    if (value === undefined || !Number.isFinite(value)) return fallback;
+    return Math.max(0, Math.round(value));
   }
 
   recordEnemyDefeat(): void {

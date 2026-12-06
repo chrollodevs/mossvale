@@ -6,11 +6,11 @@ import { CharacterNameplate } from "../entities/CharacterNameplate";
 import { EnemyEntity } from "../entities/EnemyEntity";
 import { StoryNpc } from "../entities/StoryNpc";
 import { TemporaryExplorer } from "../entities/TemporaryExplorer";
-import type { CharacterProfile } from "../systems/CharacterProfile";
-import { CombatController } from "../systems/CombatController";
+import type { CharacterProfile, PlayerAppearanceId } from "../systems/CharacterProfile";
+import { CombatController, HEAL_INTENT_COOLDOWN_MS } from "../systems/CombatController";
 import type { PlayerCombatState } from "../systems/CombatMath";
 import type { CurrencyWallet } from "../systems/EconomySystem";
-import type { CapeId } from "../systems/CosmeticDefinitions";
+import { capeIdFromId, type CapeId } from "../systems/CosmeticDefinitions";
 import { FootstepEffects } from "../systems/FootstepEffects";
 import { InteractionSystem, type InteractionTarget } from "../systems/InteractionSystem";
 import type { Inventory } from "../systems/Inventory";
@@ -39,6 +39,7 @@ import type {
   GaleVictoryMessage,
 } from "../../../shared/src/encounter.js";
 import { DEFAULT_APPEARANCE_ID, isPlayerAppearanceId } from "../systems/CharacterProfile";
+import { openInGameCustomization } from "../systems/InGameCustomization";
 import { WEAPON_DEFINITIONS, type WeaponId } from "../systems/WeaponDefinitions";
 
 interface LowharborLaunchData {
@@ -53,6 +54,7 @@ interface LowharborLaunchData {
   readonly getEquippedCapeId: () => CapeId | null;
   readonly storyChapter: StoryChapter;
   readonly onSave: () => void;
+  readonly onCustomizePersist: (appearanceId: PlayerAppearanceId, capeId: CapeId | null) => void;
   readonly onReturn: (position?: { readonly x: number; readonly y: number }) => void;
   readonly onUnlockCrystalLantern: () => void;
 }
@@ -89,6 +91,7 @@ export class LowharborScene extends Phaser.Scene {
   private footstepEffects!: FootstepEffects;
   private interactions!: InteractionSystem;
   private combat!: CombatController;
+  private lastHealIntentAt = -Infinity;
   private blockers!: Phaser.Physics.Arcade.StaticGroup;
   private bus!: Phaser.GameObjects.Image;
   private lighthouseBeam!: Phaser.GameObjects.Graphics;
@@ -204,6 +207,15 @@ export class LowharborScene extends Phaser.Scene {
     this.addBlocker(blockers, 800, 1180, 1600, 40);
     this.player = new TemporaryExplorer(this, 220, 590, this.launchData.profile.appearanceId);
     this.player.setEquipment(this.launchData.combatState.weaponId, this.launchData.getEquippedCapeId());
+    this.launchData.hud.setCustomizeCharacterHandler(() => openInGameCustomization({
+      scene: this,
+      hud: this.launchData.hud,
+      player: this.player,
+      profile: this.launchData.profile,
+      getWeaponId: () => this.launchData.combatState.weaponId,
+      getEquippedCapeId: () => this.launchData.getEquippedCapeId(),
+      onPersist: this.launchData.onCustomizePersist,
+    }));
     this.nameplate = new CharacterNameplate(this, this.player, this.launchData.profile.name);
     this.player.setCollideWorldBounds(true);
     this.physics.add.collider(this.player, blockers);
@@ -249,12 +261,19 @@ export class LowharborScene extends Phaser.Scene {
       (enemy) => this.onEnemyDefeated(enemy),
       (enemy) => this.claimReward(enemy),
       (ability) => this.launchData.multiplayer.requestPvpAttack(ability),
-      this.launchData.multiplayer.isConnected
-        ? (enemyId, ability) => this.launchData.multiplayer.sendEnemyAttack(enemyId, ability)
-        : undefined,
-      this.launchData.multiplayer.isConnected
-        ? (amount: number) => this.launchData.multiplayer.sendHeal(amount)
-        : undefined,
+      (enemyId: string, ability: boolean) => {
+        if (!this.launchData.multiplayer.isConnected) return false;
+        this.launchData.multiplayer.sendEnemyAttack(enemyId, ability);
+        return true;
+      },
+      async (amount: number) => {
+        if (!this.launchData.multiplayer.isConnected) return "unavailable";
+        const now = this.time.now;
+        if (now - this.lastHealIntentAt < HEAL_INTENT_COOLDOWN_MS) return "cooldown";
+        this.lastHealIntentAt = now;
+        const result = await this.launchData.multiplayer.sendHeal(amount);
+        return result.accepted ? "accepted" : "rejected";
+      },
     );
     this.enemyUnsubscribers.push(
       this.launchData.multiplayer.subscribeEnemySnapshot((snapshot) => this.applyEnemySnapshot(snapshot)),
@@ -611,6 +630,13 @@ export class LowharborScene extends Phaser.Scene {
       seen.add(state.id);
       this.remoteEnemyRegions.set(state.id, state.region);
       let enemy = this.enemies.find((candidate) => candidate.spawn.id === state.id);
+      if (enemy !== undefined && !enemy.isRemote) {
+        // A locally-simulated enemy with this id must not keep running local AI
+        // under server authority; recreate it as remote from the snapshot.
+        enemy.dispose();
+        this.enemies.splice(this.enemies.indexOf(enemy), 1);
+        enemy = undefined;
+      }
       if (enemy === undefined) {
         const isKeeper = state.id === "lowharbor-gale-keeper";
         const isBat = state.id === "lowharbor-saltwind-bat";
@@ -649,7 +675,7 @@ export class LowharborScene extends Phaser.Scene {
 
   private applyEnemyAttack(attack: EnemyAttackMessage): void {
     if (attack.targetId !== this.launchData.multiplayer.sessionId) return;
-    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y });
+    this.combat.applyEnemyHitFeedback(attack.damage, { x: attack.x, y: attack.y }, attack.shieldAbsorbed ?? 0, attack.hpDamage ?? attack.damage);
   }
 
   private onEnemyDefeated(enemy: EnemyEntity): void {
@@ -1339,7 +1365,7 @@ export class LowharborScene extends Phaser.Scene {
       const first = !this.networkReady;
       const justDied = !this.networkDead && own.state.dead;
       this.networkOwn = own.state;
-      this.launchData.combatState.applyServerHealth(own.state.hp, own.state.maxHp);
+      this.launchData.combatState.applyServerHealth(own.state.hp, own.state.maxHp, own.state.shield, own.state.maxShield);
       this.networkDead = own.state.dead;
       if (justDied) this.launchData.hud.showNotice("You were knocked out. Your pack and progress are safe.");
       if (own.state.region === "lowharbor") {
@@ -1371,6 +1397,7 @@ export class LowharborScene extends Phaser.Scene {
         remote.snapshot = connected.state;
         remote.label.setText(connected.state.name);
       }
+      remote.sprite.setCape(capeIdFromId(connected.state.equippedCapeId));
     }
     for (const [sessionId, remote] of this.remotePlayers) {
       if (seen.has(sessionId)) continue;
@@ -1400,11 +1427,21 @@ export class LowharborScene extends Phaser.Scene {
     burst.fillStyle(color, 0.45);
     burst.fillCircle(event.targetX, event.targetY - 17, event.ability ? 7 : 4);
     this.tweens.add({ targets: burst, alpha: 0, scale: event.ability ? 1.7 : 1.35, duration: 220, onComplete: () => burst.destroy() });
-    const text = this.add.text(event.targetX, event.targetY - 42, `-${event.damage}`, {
-      fontFamily: "Georgia, serif", fontSize: event.ability ? "15px" : "12px",
-      color: event.ability ? "#ffae82" : "#fff0c5", stroke: "#35211d", strokeThickness: 3,
-    }).setOrigin(0.5).setDepth(event.targetY + 100);
-    this.tweens.add({ targets: text, y: text.y - 20, alpha: 0, duration: 650, onComplete: () => text.destroy() });
+    const shieldAbsorbed = event.shieldAbsorbed ?? 0;
+    const hpDamage = event.hpDamage ?? event.damage;
+    if (shieldAbsorbed > 0) {
+      const shieldText = this.add.text(event.targetX, event.targetY - 54, `-${shieldAbsorbed}`, {
+        fontFamily: "Georgia, serif", fontSize: "12px", color: "#7fd4ff", stroke: "#1d2b35", strokeThickness: 3,
+      }).setOrigin(0.5).setDepth(event.targetY + 100);
+      this.tweens.add({ targets: shieldText, y: shieldText.y - 20, alpha: 0, duration: 650, onComplete: () => shieldText.destroy() });
+    }
+    if (hpDamage > 0) {
+      const text = this.add.text(event.targetX, event.targetY - 42, `-${hpDamage}`, {
+        fontFamily: "Georgia, serif", fontSize: event.ability ? "15px" : "12px",
+        color: event.ability ? "#ffae82" : "#fff0c5", stroke: "#35211d", strokeThickness: 3,
+      }).setOrigin(0.5).setDepth(event.targetY + 100);
+      this.tweens.add({ targets: text, y: text.y - 20, alpha: 0, duration: 650, onComplete: () => text.destroy() });
+    }
     if (event.killed && remote !== undefined) remote.sprite.setAlpha(0.25);
   }
 
@@ -1730,6 +1767,7 @@ export class LowharborScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
+    this.launchData.hud.setCustomizeCharacterHandler(null);
     this.unsubscribeNetworkPlayers?.();
     this.unsubscribePvpImpacts?.();
     this.enemyUnsubscribers.forEach((unsubscribe) => unsubscribe());

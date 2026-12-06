@@ -179,6 +179,32 @@ function motionPhase(x: number, y: number): number {
   return (hash(Math.round(x), Math.round(y)) % 6283) / 1000;
 }
 
+// Deterministic smooth value noise in [0,1]. Interpolates a coarse hash lattice
+// with smoothstep so neighbouring cells share tone, forming soft organic patches
+// instead of per-cell checkerboard noise. `scale` is the patch size in cells.
+function valueNoise(x: number, y: number, scale: number): number {
+  const gx = x / scale;
+  const gy = y / scale;
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const n00 = (hash(x0, y0) % 1024) / 1024;
+  const n10 = (hash(x0 + 1, y0) % 1024) / 1024;
+  const n01 = (hash(x0, y0 + 1) % 1024) / 1024;
+  const n11 = (hash(x0 + 1, y0 + 1) % 1024) / 1024;
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+// Two-octave coherent field used to cluster grass tone and vegetation density.
+function terrainField(x: number, y: number): number {
+  return valueNoise(x, y, 7) * 0.72 + valueNoise(x, y, 2) * 0.28;
+}
+
 function distanceToSegment(point: Point, start: Point, end: Point): number {
   const deltaX = end.x - start.x;
   const deltaY = end.y - start.y;
@@ -349,53 +375,64 @@ function fillGroundCell(
     center.x >= 1952 && center.x <= 2320 && center.y >= 80 && center.y <= 1536;
   const inSouthMeadow =
     center.x >= 320 && center.x <= 880 && center.y >= 1280 && center.y <= 1940;
+  // Biome ramps keep each region's identity; two extra intermediate tones per
+  // ramp let the coherent field blend smoothly without banding.
   const grassColors = inEastWoods
-    ? ["#4d744b", "#456b46", "#55794d", "#496c48"]
+    ? ["#456b46", "#4d744b", "#527a4e", "#496c48", "#55794d", "#5a7f50"]
     : inSouthMeadow
-      ? ["#66824d", "#718951", "#5f7b49", "#7a8c53"]
-      : ["#557f4b", "#4f7848", "#5a844e", "#547c4a"];
-  context.fillStyle = grassColors[seed % grassColors.length] ?? "#557f4b";
+      ? ["#66824d", "#6f8a50", "#718951", "#5f7b49", "#7a8c53", "#82945a"]
+      : ["#4f7848", "#557f4b", "#5a844e", "#547c4a", "#5d8750", "#52794b"];
+  const field = terrainField(column, row);
+  const toneIndex = Math.min(
+    grassColors.length - 1,
+    Math.floor(field * grassColors.length),
+  );
+  context.fillStyle = grassColors[toneIndex] ?? "#557f4b";
   context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
-  if (seed % 37 === 0) {
-    context.fillStyle = inSouthMeadow ? "#81965a" : "#648653";
-    context.fillRect(x + (seed % 3), y + 1, 2, 1);
-  } else if (seed % 53 === 0) {
-    context.fillStyle = "rgba(39, 67, 43, 0.28)";
-    context.fillRect(x + 1, y + 2, 3, 1);
+
+  // Soften the grass↔path border: grass cells just outside the path receive a
+  // few path-toned pixels (deterministic dither) so the edge is not a hard line.
+  if (pathDistance < 27 + GROUND_CELL_SIZE * 2 && seed % 2 === 0) {
+    const pathTone = ["#a77b4c", "#b18452", "#b98c57"][seed % 3] ?? "#a77b4c";
+    context.fillStyle = pathTone;
+    context.fillRect(x + (seed % 3), y + (seed % 3), 1, 1);
   }
 
+  // Grass tufts, clustered by the coherent field (denser in lush patches).
   const tileSeed = hash(Math.floor(column / 4), Math.floor(row / 4));
-  if (inEastWoods && column % 4 === 1 && row % 4 === 1 && tileSeed % 13 === 0) {
-    context.fillStyle = "#3f6345";
-    context.fillRect(x, y + 2, 4, 2);
-    context.fillRect(x + 2, y, 2, 3);
-    context.fillStyle = "#88a05a";
-    context.fillRect(x + 2, y + 1, 2, 2);
-  } else if (
-    inSouthMeadow &&
-    column % 4 === 2 &&
-    row % 4 === 1 &&
-    tileSeed % 23 === 0
-  ) {
-    context.fillStyle = "#8d9658";
-    context.fillRect(x, y + 1, 4, 2);
-    context.fillStyle = "#c1b36e";
-    context.fillRect(x + 1, y, 2, 1);
-  } else if (column % 4 === 1 && row % 4 === 1 && tileSeed % 19 === 0) {
+  const tuftChance = field > 0.62 ? 11 : field < 0.34 ? 29 : 19;
+  if (column % 4 === 1 && row % 4 === 1 && tileSeed % tuftChance === 0) {
     context.fillStyle = inEastWoods ? "#426b47" : "#477448";
     context.fillRect(x, y + 2, 4, 2);
     context.fillRect(x + 2, y, 2, 3);
     context.fillStyle = inEastWoods ? "#83a05a" : "#83a65a";
     context.fillRect(x + 2, y + 1, 2, 2);
-  } else if (
-    column % 4 === 2 &&
-    row % 4 === 2 &&
-    tileSeed % 61 === 0
-  ) {
-    context.fillStyle = "#d8bf72";
-    context.fillRect(x, y, 2, 2);
-    context.fillStyle = "#f0d995";
-    context.fillRect(x + 1, y, 1, 1);
+  }
+
+  // Tiny wildflowers, gathered into natural patches by a separate low-frequency
+  // field. Palette varies by biome; kept sparse so open grass still breathes.
+  const flowerField = valueNoise(column, row, 5);
+  if (flowerField > 0.64 && seed % 89 === 0) {
+    const petals = inEastWoods
+      ? ["#c9b6e6", "#9fc0e0", "#e7d7f2"]
+      : inSouthMeadow
+        ? ["#f2e08a", "#f0b060", "#f4f0e0", "#e88a8a"]
+        : ["#f4f0e0", "#f2d45a", "#e89ab0", "#bcd0f0"];
+    context.fillStyle = petals[seed % petals.length] ?? "#f4f0e0";
+    const fx = x + (seed % 3);
+    const fy = y + 1 + (seed % 2);
+    context.fillRect(fx, fy, 1, 1);
+    context.fillStyle = "#f6e7a2";
+    context.fillRect(fx + 1, fy, 1, 1);
+  }
+
+  // Scattered fallen leaves / low vegetation, most common in the East Woods.
+  if (inEastWoods && seed % 43 === 0) {
+    context.fillStyle = ["#8a6a3a", "#6f7a3e", "#9c5a33"][seed % 3] ?? "#8a6a3a";
+    context.fillRect(x + (seed % 3), y + ((seed >> 2) % 3), 1, 1);
+  } else if (!inEastWoods && !inSouthMeadow && seed % 67 === 0) {
+    context.fillStyle = "rgba(39, 67, 43, 0.28)";
+    context.fillRect(x + 1, y + 2, 2, 1);
   }
 }
 
