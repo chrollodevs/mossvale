@@ -200,9 +200,40 @@ function valueNoise(x: number, y: number, scale: number): number {
   return nx0 + (nx1 - nx0) * sy;
 }
 
-// Two-octave coherent field used to cluster grass tone and vegetation density.
-function terrainField(x: number, y: number): number {
-  return valueNoise(x, y, 7) * 0.72 + valueNoise(x, y, 2) * 0.28;
+// 4x4 ordered (Bayer) dither matrix, normalised thresholds in (0,1).
+const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5] as const;
+
+// Grass tone field: three incommensurate octaves sampled at a per-cell jittered
+// position so region borders are irregular (never axis-aligned rectangles).
+function grassField(column: number, row: number): number {
+  const jx = ((hash(column, row) % 1024) / 1024 - 0.5) * 0.8;
+  const jy = ((hash(row + 101, column + 57) % 1024) / 1024 - 0.5) * 0.8;
+  const x = column + jx;
+  const y = row + jy;
+  return (
+    valueNoise(x, y, 11) * 0.6 +
+    valueNoise(x, y, 5) * 0.28 +
+    valueNoise(x, y, 2.5) * 0.12
+  );
+}
+
+// Pick a ramp index for `field` with ordered dithering between the two nearest
+// tones. This removes flat single-tone plateaus and hard cell-aligned borders
+// (the source of the "square patch" look) while staying crisp pixel art.
+function ditheredRampIndex(
+  field: number,
+  length: number,
+  column: number,
+  row: number,
+): number {
+  const pos = field * (length - 1);
+  let index = Math.floor(pos);
+  const frac = pos - index;
+  const shift = (hash(Math.floor(column / 8), Math.floor(row / 8)) % 4) * 4;
+  const bayer = BAYER4[(shift + (row & 3) * 4 + (column & 3)) & 15] ?? 0;
+  const threshold = (bayer + 0.5) / 16;
+  if (frac > threshold && index < length - 1) index += 1;
+  return index;
 }
 
 function distanceToSegment(point: Point, start: Point, end: Point): number {
@@ -382,11 +413,11 @@ function fillGroundCell(
     : inSouthMeadow
       ? ["#66824d", "#6f8a50", "#718951", "#5f7b49", "#7a8c53", "#82945a"]
       : ["#4f7848", "#557f4b", "#5a844e", "#547c4a", "#5d8750", "#52794b"];
-  const field = terrainField(column, row);
-  const toneIndex = Math.min(
-    grassColors.length - 1,
-    Math.floor(field * grassColors.length),
-  );
+  const field = grassField(column, row);
+  // Ordered-dither between the two nearest ramp tones instead of hard floor():
+  // this breaks up flat single-tone plateaus and the axis-aligned cell borders
+  // that otherwise read as square patches.
+  const toneIndex = ditheredRampIndex(field, grassColors.length, column, row);
   context.fillStyle = grassColors[toneIndex] ?? "#557f4b";
   context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
 
@@ -400,36 +431,48 @@ function fillGroundCell(
 
   // Grass tufts, clustered by the coherent field (denser in lush patches).
   const tileSeed = hash(Math.floor(column / 4), Math.floor(row / 4));
-  const tuftChance = field > 0.62 ? 11 : field < 0.34 ? 29 : 19;
+  const tuftChance = field > 0.62 ? 9 : field < 0.34 ? 26 : 16;
   if (column % 4 === 1 && row % 4 === 1 && tileSeed % tuftChance === 0) {
-    context.fillStyle = inEastWoods ? "#426b47" : "#477448";
-    context.fillRect(x, y + 2, 4, 2);
-    context.fillRect(x + 2, y, 2, 3);
-    context.fillStyle = inEastWoods ? "#83a05a" : "#83a65a";
-    context.fillRect(x + 2, y + 1, 2, 2);
+    const bladeDark = inEastWoods ? "#3f6a45" : "#447046";
+    const bladeMid = inEastWoods ? "#5f8f4e" : "#5f9450";
+    const bladeLit = inEastWoods ? "#9cbb63" : "#9cbe63";
+    // Two crossed, taller blades so tufts read clearly at gameplay zoom.
+    context.fillStyle = bladeDark;
+    context.fillRect(x, y + 1, 2, 4);
+    context.fillRect(x + 3, y, 2, 5);
+    context.fillStyle = bladeMid;
+    context.fillRect(x + 1, y + 2, 1, 3);
+    context.fillRect(x + 4, y + 1, 1, 4);
+    // Bright sunlit tips catch the eye without adding noise.
+    context.fillStyle = bladeLit;
+    context.fillRect(x + 3, y, 1, 2);
+    context.fillRect(x + 4, y, 1, 1);
   }
 
   // Tiny wildflowers, gathered into natural patches by a separate low-frequency
   // field. Palette varies by biome; kept sparse so open grass still breathes.
   const flowerField = valueNoise(column, row, 5);
-  if (flowerField > 0.64 && seed % 89 === 0) {
+  if (flowerField > 0.6 && seed % 67 === 0) {
     const petals = inEastWoods
       ? ["#c9b6e6", "#9fc0e0", "#e7d7f2"]
       : inSouthMeadow
         ? ["#f2e08a", "#f0b060", "#f4f0e0", "#e88a8a"]
         : ["#f4f0e0", "#f2d45a", "#e89ab0", "#bcd0f0"];
-    context.fillStyle = petals[seed % petals.length] ?? "#f4f0e0";
     const fx = x + (seed % 3);
     const fy = y + 1 + (seed % 2);
-    context.fillRect(fx, fy, 1, 1);
-    context.fillStyle = "#f6e7a2";
+    // 3px plus-shaped bloom with a warm center so flowers pop at zoom.
+    context.fillStyle = petals[seed % petals.length] ?? "#f4f0e0";
+    context.fillRect(fx, fy, 3, 1);
+    context.fillRect(fx + 1, fy - 1, 1, 3);
+    context.fillStyle = "#f7e39a";
     context.fillRect(fx + 1, fy, 1, 1);
   }
 
   // Scattered fallen leaves / low vegetation, most common in the East Woods.
   if (inEastWoods && seed % 43 === 0) {
-    context.fillStyle = ["#8a6a3a", "#6f7a3e", "#9c5a33"][seed % 3] ?? "#8a6a3a";
-    context.fillRect(x + (seed % 3), y + ((seed >> 2) % 3), 1, 1);
+    context.fillStyle = ["#9c7a40", "#7f8a46", "#b06a3a"][seed % 3] ?? "#9c7a40";
+    context.fillRect(x + (seed % 3), y + ((seed >> 2) % 3), 2, 1);
+    context.fillRect(x + 1 + (seed % 2), y + 1 + ((seed >> 2) % 2), 1, 1);
   } else if (!inEastWoods && !inSouthMeadow && seed % 67 === 0) {
     context.fillStyle = "rgba(39, 67, 43, 0.28)";
     context.fillRect(x + 1, y + 2, 2, 1);

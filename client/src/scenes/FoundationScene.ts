@@ -69,6 +69,7 @@ import {
   queueExplorerSpriteSheets,
 } from "../world/explorerSprites";
 import { createPixelTexture } from "../world/pixelArt";
+import { ReactiveGrass } from "../systems/ReactiveGrass";
 import { HouseInteriorScene } from "./HouseInteriorScene";
 import { WhisperingHollowScene } from "./WhisperingHollowScene";
 import { CopperLadleCookOff, copperLadleStations } from "./CopperLadleCookOff";
@@ -103,6 +104,7 @@ export class FoundationScene extends Phaser.Scene {
   private static locationIntroductionShown = false;
 
   private movement!: PlayerMovement;
+  private reactiveGrass!: ReactiveGrass;
   private interactions!: InteractionSystem;
   private gathering!: GatheringSystem;
   private inventory!: Inventory;
@@ -388,6 +390,7 @@ export class FoundationScene extends Phaser.Scene {
     camera.setRoundPixels(true);
 
     this.movement = new PlayerMovement(this, this.player);
+    this.reactiveGrass = new ReactiveGrass(this, 0);
     this.soundtrack = new SoundtrackController(MOSSVALE_TRACKS);
 
     const host = this.game.canvas.parentElement;
@@ -1029,6 +1032,15 @@ export class FoundationScene extends Phaser.Scene {
       this.movement.isMoving && !this.combat.isKnockbackActive,
       this.movement.isSprinting,
       getMossvaleSurfaceAt(this.player.x, this.player.y),
+    );
+    const surface = getMossvaleSurfaceAt(this.player.x, this.player.y);
+    this.reactiveGrass.update(
+      delta,
+      this.player.x,
+      this.player.y,
+      this.movement.isMoving && !this.combat.isKnockbackActive && inputEnabled,
+      this.movement.isSprinting,
+      surface === "grass",
     );
     this.combat.update(time);
     if (inputEnabled) this.chatter.update(time);
