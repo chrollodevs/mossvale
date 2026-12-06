@@ -4,7 +4,7 @@ import type { FootstepSurface } from "../audio/GameAudioController";
 import { EnvironmentMotion } from "../systems/EnvironmentMotion";
 import type { GatherableResource } from "../systems/GatheringSystem";
 import { createPackBuildingTextures } from "./BuildingComposer";
-import { createMossvaleTextures, createPixelTexture } from "./pixelArt";
+import { createMossvaleTextures, createPixelTexture, PAVING_TILE } from "./pixelArt";
 import { mossvaleRiverObstacles } from "../../../shared/src/worldCollision.js";
 
 const TILE_SIZE = 16;
@@ -61,6 +61,7 @@ interface WorldProps {
   readonly blockers: Phaser.Physics.Arcade.StaticGroup;
   readonly motion: EnvironmentMotion;
   readonly curiosityStone: Phaser.GameObjects.Image;
+  readonly vegetation: readonly Phaser.GameObjects.Image[];
   readonly gardenVisual: Phaser.GameObjects.Image;
   readonly signVisual: Phaser.GameObjects.Image;
   readonly bridgeVisual: Phaser.GameObjects.Image;
@@ -83,9 +84,16 @@ interface WorldProps {
   readonly eastPassExit: Point;
   readonly westPassExit: Point;
   readonly enemySpawns: readonly EnemySpawnPoint[];
-  readonly nightGlows: readonly Phaser.GameObjects.Image[];
+  readonly lightPools: readonly Phaser.GameObjects.Image[];
+  readonly fireflyGlows: readonly FireflyGlow[];
   readonly width: number;
   readonly height: number;
+}
+
+export interface FireflyGlow {
+  readonly body: Phaser.GameObjects.Image;
+  readonly glow: Phaser.GameObjects.Image;
+  readonly phase: number;
 }
 
 const paths: readonly (readonly Point[])[] = [
@@ -296,15 +304,80 @@ function isBridgeTile(x: number, y: number): boolean {
   );
 }
 
+// Single source of truth for the Mossvale town-square footprint. Both the
+// ground renderer (visual paving) and getMossvaleSurfaceAt (footstep surface)
+// call this, so the stone you see is always the stone you hear — no 32px
+// classification/visual mismatch is possible.
+//
+// The square is an ENGINEERED, deliberately-planned medieval town plaza: a clean
+// axis-aligned rectangle laid out against the real town plan, not an organic
+// clearing. Its bounds are chosen from the actual building/prop coordinates:
+//   - North edge y=672: extends modestly behind the Crooked Lantern tavern and
+//     the Briarwood hotel (fronts at y~766, rears at y~690) so the square wraps
+//     just behind those two large north buildings without a dramatic enlargement.
+//   - South edge y=1024: just past the fountain (center y=900) and the point
+//     where the south paths fork (y~1000) — no long empty apron below town.
+//   - West edge x=864 / East edge x=1664: the whole square is shifted modestly
+//     east toward the bridge (river at x~1820) and away from the player's house
+//     on the west, keeping the same 800px width and clean rectangular shape.
+// The rectangle is still immediately readable, but each corner is shaped to its
+// surroundings with subtle, wide curves (not four identical rounds, not an oval):
+//   - NW/NE/SW: gentle wide curves (open ground / paths nearby).
+//   - SE (river-facing, river west edge ~x1660 at y1024): kept SHARP so the
+//     paving never curves toward or into the river; separation is preserved.
+const PLAZA_MIN_X = 864;
+const PLAZA_MAX_X = 1664;
+const PLAZA_MIN_Y = 672;
+const PLAZA_MAX_Y = 1024;
+// Per-corner curve radii (px). SE is intentionally 0 (sharp, river side).
+const PLAZA_R_NW = 72;
+const PLAZA_R_NE = 80;
+const PLAZA_R_SW = 96;
+const PLAZA_R_SE = 0;
+
+// Rounded-rectangle test with independent per-corner radii. Shared by the
+// ground renderer (paving clip) and getMossvaleSurfaceAt so the visible stone
+// and the footstep surface always match, including the curved corners.
+function isPlazaTile(x: number, y: number): boolean {
+  if (x < PLAZA_MIN_X || x >= PLAZA_MAX_X || y < PLAZA_MIN_Y || y >= PLAZA_MAX_Y) {
+    return false;
+  }
+  // NW corner.
+  if (x < PLAZA_MIN_X + PLAZA_R_NW && y < PLAZA_MIN_Y + PLAZA_R_NW) {
+    const dx = PLAZA_MIN_X + PLAZA_R_NW - x;
+    const dy = PLAZA_MIN_Y + PLAZA_R_NW - y;
+    return dx * dx + dy * dy <= PLAZA_R_NW * PLAZA_R_NW;
+  }
+  // NE corner.
+  if (x >= PLAZA_MAX_X - PLAZA_R_NE && y < PLAZA_MIN_Y + PLAZA_R_NE) {
+    const dx = x - (PLAZA_MAX_X - PLAZA_R_NE);
+    const dy = PLAZA_MIN_Y + PLAZA_R_NE - y;
+    return dx * dx + dy * dy <= PLAZA_R_NE * PLAZA_R_NE;
+  }
+  // SW corner.
+  if (x < PLAZA_MIN_X + PLAZA_R_SW && y >= PLAZA_MAX_Y - PLAZA_R_SW) {
+    const dx = PLAZA_MIN_X + PLAZA_R_SW - x;
+    const dy = y - (PLAZA_MAX_Y - PLAZA_R_SW);
+    return dx * dx + dy * dy <= PLAZA_R_SW * PLAZA_R_SW;
+  }
+  // SE corner (sharp: radius 0 → no rounding).
+  if (PLAZA_R_SE > 0 && x >= PLAZA_MAX_X - PLAZA_R_SE && y >= PLAZA_MAX_Y - PLAZA_R_SE) {
+    const dx = x - (PLAZA_MAX_X - PLAZA_R_SE);
+    const dy = y - (PLAZA_MAX_Y - PLAZA_R_SE);
+    return dx * dx + dy * dy <= PLAZA_R_SE * PLAZA_R_SE;
+  }
+  return true;
+}
+
 export function getMossvaleSurfaceAt(x: number, y: number): FootstepSurface {
   if (isBridgeTile(x, y)) {
     return "wood";
   }
-  const inTownPlaza = x >= 896 && x <= 1424 && y >= 720 && y <= 1040;
-  const inTavernHearthPath = x >= 816 && x < 896 && y >= 688 && y < 752;
-  const inMarketTerrace = x >= 1424 && x <= 1616 && y >= 784 && y <= 1008;
+  if (isPlazaTile(x, y)) {
+    return "stone";
+  }
   const inSunkenRuins = x >= 2336 && x <= 2624 && y >= 416 && y <= 624;
-  if (inTownPlaza || inTavernHearthPath || inMarketTerrace || inSunkenRuins) {
+  if (inSunkenRuins) {
     return "stone";
   }
   const hearthWear =
@@ -334,20 +407,29 @@ function fillGroundCell(
   const pathDistance = distanceFromPath(center) + edgeVariation;
 
   if (pathDistance < 27) {
-    const pathColors = ["#a77b4c", "#b18452", "#b98c57", "#a47a4e", "#9b754b", "#c09560"];
+    // Warm, polished pixel-art dirt: a base tone plus one coherent tonal layer
+    // per cell (no speckle grain, no cracks). Craftsmanship without visual noise.
+    const pathColors = ["#ad8251", "#b18452", "#b98c57", "#a47a4e"];
     context.fillStyle =
       pathColors[seed % pathColors.length] ?? pathColors[0] ?? "#ad8251";
     context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
-    if (seed % 7 === 0) {
-      context.fillStyle = "rgba(76, 57, 39, 0.24)";
-      context.fillRect(x, y + 3, 4, 1);
+
+    // A single soft highlight or shadow patch, coherently placed (2px cluster).
+    const layer = hash(column + 5, row + 9);
+    if (layer % 3 === 0) {
+      context.fillStyle = "#c09560";
+      context.fillRect(x, y, 2, 1);
+    } else if (layer % 3 === 1) {
+      context.fillStyle = "#9b754b";
+      context.fillRect(x + 1, y + 2, 2, 1);
     }
-    if (seed % 13 === 0) {
-      context.fillStyle = "#d0a76e";
-      context.fillRect(x, y + 1, 3, 1);
-    } else if (seed % 19 === 0) {
+
+    // Very rare small stone (substantially reduced from the noisy first pass).
+    if (seed % 29 === 0) {
       context.fillStyle = "#8d6a45";
-      context.fillRect(x + 1, y + 3, 2, 1);
+      context.fillRect(x + 1, y + 1, 2, 1);
+      context.fillStyle = "#c2a074";
+      context.fillRect(x + 1, y, 2, 1);
     }
     return;
   }
@@ -422,11 +504,17 @@ function fillGroundCell(
   context.fillRect(x, y, GROUND_CELL_SIZE, GROUND_CELL_SIZE);
 
   // Soften the grass↔path border: grass cells just outside the path receive a
-  // few path-toned pixels (deterministic dither) so the edge is not a hard line.
+  // small coherent dab of path-toned pixels (deterministic) so the edge feathers
+  // organically into the grass instead of ending on a hard line.
   if (pathDistance < 27 + GROUND_CELL_SIZE * 2 && seed % 2 === 0) {
-    const pathTone = ["#a77b4c", "#b18452", "#b98c57"][seed % 3] ?? "#a77b4c";
+    const pathTone = ["#ad8251", "#b18452", "#b98c57"][seed % 3] ?? "#ad8251";
     context.fillStyle = pathTone;
-    context.fillRect(x + (seed % 3), y + (seed % 3), 1, 1);
+    const ex = x + (seed % 3);
+    const ey = y + ((seed >> 2) % 3);
+    context.fillRect(ex, ey, 2, 1);
+    if ((seed & 4) === 0) {
+      context.fillRect(ex + 1, ey + 1, 1, 1);
+    }
   }
 
   // Grass tufts, clustered by the coherent field (denser in lush patches).
@@ -599,114 +687,118 @@ function createGroundTexture(scene: Phaser.Scene): void {
         }
       }
 
-      // Opaque Pixel Crawler stone-brick & cobblestone plaza covering the civilized town center
+      // Original Mossvale paving: ONE coherent running-bond stone floor across
+      // the whole rectangle. No decorative perimeter fringe, no separate zones —
+      // the plaza meets the surrounding grass/dirt on a clean geometric edge.
       if (scene.textures.exists("pack-floors-tiles")) {
         const floorImg = scene.textures.get("pack-floors-tiles").getSourceImage();
+        const pavingImg = scene.textures.exists("mossvale-paving")
+          ? scene.textures.get("mossvale-paving").getSourceImage()
+          : null;
         if (
           floorImg instanceof HTMLImageElement ||
           floorImg instanceof HTMLCanvasElement
         ) {
           context.imageSmoothingEnabled = false;
-          const isPlazaTile = (tx: number, ty: number): boolean => {
-            // Main central square (896..1424, 752..1040)
-            if (tx >= 896 && tx < 1424 && ty >= 752 && ty < 1040) {
-              return true;
-            }
-            // Tavern & Hotel forecourts (connecting seamlessly to the north edge)
-            if (tx >= 960 && tx < 1088 && ty >= 720 && ty < 752) {
-              return true;
-            }
-            // Short stone path connects the wooded tavern hearth to the plaza.
-            if (tx >= 816 && tx < 896 && ty >= 688 && ty < 752) {
-              return true;
-            }
-            if (tx >= 1232 && tx < 1376 && ty >= 720 && ty < 752) {
-              return true;
-            }
-            // Connected Market Terrace on the east side
-            if (tx >= 1424 && tx < 1616 && ty >= 784 && ty < 1008) {
-              return true;
-            }
-            return false;
-          };
 
-          for (let ty = 672; ty < 1056; ty += TILE_SIZE) {
-            for (let tx = 736; tx < 1632; tx += TILE_SIZE) {
-              if (!isPlazaTile(tx, ty)) {
-                continue;
-              }
-              const hasN = isPlazaTile(tx, ty - TILE_SIZE);
-              const hasS = isPlazaTile(tx, ty + TILE_SIZE);
-              const hasW = isPlazaTile(tx - TILE_SIZE, ty);
-              const hasE = isPlazaTile(tx + TILE_SIZE, ty);
-              const hasNW = isPlazaTile(tx - TILE_SIZE, ty - TILE_SIZE);
-              const hasNE = isPlazaTile(tx + TILE_SIZE, ty - TILE_SIZE);
-              const hasSW = isPlazaTile(tx - TILE_SIZE, ty + TILE_SIZE);
-              const hasSE = isPlazaTile(tx + TILE_SIZE, ty + TILE_SIZE);
-              const isPerimeter =
-                !hasN || !hasS || !hasW || !hasE || !hasNW || !hasNE || !hasSW || !hasSE;
+          // Clip the paving to the rounded-rectangle footprint so the curved
+          // corners are cut cleanly (the grass/dirt painted beneath shows
+          // through), while the 32px stone scale stays unchanged. SE radius is 0
+          // (sharp, river side) so arcTo draws a crisp corner there.
+          context.save();
+          context.beginPath();
+          context.moveTo(PLAZA_MIN_X + PLAZA_R_NW, PLAZA_MIN_Y);
+          context.lineTo(PLAZA_MAX_X - PLAZA_R_NE, PLAZA_MIN_Y);
+          context.arcTo(PLAZA_MAX_X, PLAZA_MIN_Y, PLAZA_MAX_X, PLAZA_MIN_Y + PLAZA_R_NE, PLAZA_R_NE);
+          context.lineTo(PLAZA_MAX_X, PLAZA_MAX_Y - PLAZA_R_SE);
+          context.arcTo(PLAZA_MAX_X, PLAZA_MAX_Y, PLAZA_MAX_X - PLAZA_R_SE, PLAZA_MAX_Y, PLAZA_R_SE);
+          context.lineTo(PLAZA_MIN_X + PLAZA_R_SW, PLAZA_MAX_Y);
+          context.arcTo(PLAZA_MIN_X, PLAZA_MAX_Y, PLAZA_MIN_X, PLAZA_MAX_Y - PLAZA_R_SW, PLAZA_R_SW);
+          context.lineTo(PLAZA_MIN_X, PLAZA_MIN_Y + PLAZA_R_NW);
+          context.arcTo(PLAZA_MIN_X, PLAZA_MIN_Y, PLAZA_MIN_X + PLAZA_R_NW, PLAZA_MIN_Y, PLAZA_R_NW);
+          context.closePath();
+          context.clip();
 
-              // Keep road thresholds open with flush stone paving instead of raised curb
-              const onWestRoad = !hasW && ty >= 864 && ty < 928;
-              const onEastRoad = !hasE && ty >= 864 && ty < 928;
-              const onSouthWestRoad = !hasS && tx >= 960 && tx < 1008;
-              const onSouthEastRoad = !hasS && tx >= 1152 && tx < 1200;
-              const onThreshold = onWestRoad || onEastRoad || onSouthWestRoad || onSouthEastRoad;
-
-              const tileSeed = hash(tx, ty);
-              if (isPerimeter && !onThreshold) {
-                // Cobblestone transition tiles from Floors_Tiles cols 5..9:
-                // straight/stone side faces INWARD toward the plaza, rounded cloud edge faces OUTWARD toward grass
-                let bx = 112;
-                let by = 64;
-                if (!hasN && !hasW) {
-                  bx = 128;
-                  by = 48;
-                } else if (!hasN && !hasE) {
-                  bx = 96;
-                  by = 48;
-                } else if (!hasS && !hasW) {
-                  bx = 128;
-                  by = 16;
-                } else if (!hasS && !hasE) {
-                  bx = 96;
-                  by = 16;
-                } else if (!hasN) {
-                  bx = tileSeed % 2 === 0 ? 112 : 128;
-                  by = 64;
-                } else if (!hasS) {
-                  bx = tileSeed % 2 === 0 ? 112 : 96;
-                  by = 0;
-                } else if (!hasW) {
-                  bx = 144;
-                  by = tileSeed % 2 === 0 ? 16 : 32;
-                } else if (!hasE) {
-                  bx = 80;
-                  by = tileSeed % 2 === 0 ? 16 : 32;
-                } else if (!hasNW) {
-                  bx = 144;
-                  by = 48;
-                } else if (!hasNE) {
-                  bx = 80;
-                  by = 48;
-                } else if (!hasSW) {
-                  bx = 144;
-                  by = 16;
-                } else if (!hasSE) {
-                  bx = 80;
-                  by = 16;
-                }
-                context.drawImage(floorImg, bx, by, 16, 16, tx, ty, 16, 16);
+          // Fill the footprint with 32px running-bond paving tiles.
+          for (let ty = PLAZA_MIN_Y; ty < PLAZA_MAX_Y; ty += PAVING_TILE) {
+            for (let tx = PLAZA_MIN_X; tx < PLAZA_MAX_X; tx += PAVING_TILE) {
+              const tileIndex = hash(tx, ty) % 12;
+              const pcol = tileIndex % 6;
+              const prow = Math.floor(tileIndex / 6);
+              if (
+                pavingImg instanceof HTMLImageElement ||
+                pavingImg instanceof HTMLCanvasElement
+              ) {
+                context.drawImage(
+                  pavingImg,
+                  pcol * PAVING_TILE,
+                  prow * PAVING_TILE,
+                  PAVING_TILE,
+                  PAVING_TILE,
+                  tx,
+                  ty,
+                  PAVING_TILE,
+                  PAVING_TILE,
+                );
               } else {
-                // Solid medieval stone-brick tiles from Floors_Tiles cols 16..18
-                const sx = tileSeed % 5 === 0 ? 288 : tileSeed % 2 === 0 ? 256 : 272;
-                const sy = tileSeed % 3 === 0 ? 32 : 16;
-                context.drawImage(floorImg, sx, sy, 16, 16, tx, ty, 16, 16);
+                // Fallback: legacy stone-brick tiles from Floors_Tiles cols 16..18
+                const sx = tileIndex % 5 === 0 ? 288 : tileIndex % 2 === 0 ? 256 : 272;
+                const sy = tileIndex % 3 === 0 ? 32 : 16;
+                context.drawImage(floorImg, sx, sy, 16, 16, tx, ty, PAVING_TILE, PAVING_TILE);
               }
             }
           }
+          context.restore();
         }
       }
+
+      // Natural plaza-edge transition: a restrained, irregular feather of earthy
+      // pixels where the paving meets dirt (near path mouths) and fine grass
+      // blades creeping toward the stone elsewhere. Stamped ONLY on the outer
+      // boundary (never across the interior floor). The river-facing east edge is
+      // left sharp and untouched, and path entrances keep their shape.
+      {
+        const dirtTones = ["#9c8a5f", "#8a7a52", "#a6956a"] as const;
+        const grassTones = ["#4f7848", "#557f4b", "#5a844e"] as const;
+        const grassLit = "#9cbe63" as const;
+        const feather = (bx: number, by: number, ox: number, oy: number): void => {
+          const s = hash(bx * 3 + 1, by * 5 + 2);
+          if (s % 3 === 0) {
+            return; // gaps so it never reads as a continuous border
+          }
+          const px = bx + ox;
+          const py = by + oy;
+          if (distanceFromPath({ x: px, y: py }) < 24) {
+            // Soil accumulated against the old paving: a tiny earthy cluster.
+            context.fillStyle = dirtTones[s % 3]!;
+            context.fillRect(px, py, 1, 1);
+            if ((s & 4) === 0) {
+              context.fillRect(px + ox, py + oy, 1, 1);
+            }
+          } else {
+            // Grass slowly reclaiming the edge: a fine blade creeping outward.
+            context.fillStyle = grassTones[s % 3]!;
+            context.fillRect(px, py, 1, 1);
+            context.fillRect(px + ox, py + oy, 1, 1);
+            if ((s & 8) === 0) {
+              context.fillStyle = grassLit;
+              context.fillRect(px + ox * 2, py + oy * 2, 1, 1);
+            }
+          }
+        };
+        for (let x = PLAZA_MIN_X + PLAZA_R_NW; x <= PLAZA_MAX_X - PLAZA_R_NE; x += 4) {
+          feather(x, PLAZA_MIN_Y, 0, -1); // north edge (outward up)
+          feather(x, PLAZA_MAX_Y, 0, 1); // south edge (outward down)
+        }
+        for (let y = PLAZA_MIN_Y + PLAZA_R_NW; y <= PLAZA_MAX_Y - PLAZA_R_SW; y += 4) {
+          feather(PLAZA_MIN_X, y, -1, 0); // west edge (outward left)
+          // East edge (x = PLAZA_MAX_X) is the river side — intentionally skipped.
+        }
+      }
+
+      // Continuous orange planter (soil interior) tracing the inside land-facing
+      // edge, painted into the static ground texture. Raised plants are sprites.
+      paintPlazaPlanter(context);
 
       // Stamp Pixel Crawler Dungeon_Tiles flagstones under the Sunken Ruins
       if (scene.textures.exists("pack-dungeon-tiles")) {
@@ -933,6 +1025,476 @@ function addTree(
   }
 }
 
+// Deterministic ground vegetation in two levels:
+//  - Ordinary grassland (default, dominant): short grass + small leafy plants,
+//    kept low and irregularly spaced so the terrain artwork stays visible.
+//  - Dense overgrown zones (selective): packed, overlapping clusters with only
+//    occasional tall grass for height. Tall grass lives almost only in these.
+// Placement is hash-seeded (deterministic) and strictly limited to grass, never
+// water, paths, bridges, the Copper Ladle deck, or object/interaction locations.
+const VEGETATION_SHORT = [
+  "mossvale-grass-tuft",
+  "mossvale-grass-tuft",
+  "mossvale-grass-tuft",
+  "mossvale-leafy-plant",
+  "mossvale-wildflower",
+] as const;
+
+// Dense pool: still mostly short grass/leafy, with tall grass clearly rarer.
+const VEGETATION_DENSE = [
+  "mossvale-grass-tuft",
+  "mossvale-leafy-plant",
+  "mossvale-grass-tuft",
+  "mossvale-leafy-plant",
+  "mossvale-tall-grass",
+] as const;
+
+// Strict surface/object test shared by ground vegetation and fireflies. A point
+// is blocked unless it is open grass, away from paths, water, the bridge, the
+// Copper Ladle deck, and object/interaction locations.
+const GROUND_EXCLUSION_RADIUS = 44;
+function isGroundBlocked(px: number, py: number, exclusions: readonly Point[]): boolean {
+  if (getMossvaleSurfaceAt(px, py) !== "grass") {
+    return true;
+  }
+  if (distanceFromPath({ x: px, y: py }) < 34) {
+    return true;
+  }
+  // Water: river tiles plus a margin so nothing sits on the bank edge.
+  const col = Math.floor(px / TILE_SIZE);
+  const row = Math.floor(py / TILE_SIZE);
+  if (isWaterTile(col, row) || Math.abs(px - riverCenterAt(py)) < 64) {
+    return true;
+  }
+  if (isBridgeTile(px, py)) {
+    return true;
+  }
+  // Copper Ladle deck footprint (venue center 1480,360).
+  if (px > 1180 && px < 1780 && py > 230 && py < 545) {
+    return true;
+  }
+  for (const point of exclusions) {
+    const dx = px - point.x;
+    const dy = py - point.y;
+    if (dx * dx + dy * dy < GROUND_EXCLUSION_RADIUS * GROUND_EXCLUSION_RADIUS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function addGroundVegetation(
+  scene: Phaser.Scene,
+  exclusions: readonly Point[],
+): Phaser.GameObjects.Image[] {
+  const placed: Phaser.GameObjects.Image[] = [];
+  const step = 40;
+
+  const isBlocked = (px: number, py: number): boolean =>
+    isGroundBlocked(px, py, exclusions);
+
+  const placeTuft = (px: number, py: number, seed: number, dense: boolean): void => {
+    const pool = dense ? VEGETATION_DENSE : VEGETATION_SHORT;
+    const key = pool[(seed >> 12) % pool.length] ?? pool[0]!;
+    // Do not scale up to fake density; keep individual vegetation low.
+    const scale = 0.82 + ((seed >> 16) % 26) / 100;
+    const tuft = scene.add
+      .image(px, py, key)
+      .setOrigin(0.5, 1)
+      .setScale(scale)
+      .setAlpha(0.88)
+      .setDepth(py);
+    placed.push(tuft);
+  };
+
+  for (let y = step; y < WORLD_HEIGHT; y += step) {
+    for (let x = step; x < WORLD_WIDTH; x += step) {
+      const seed = hash(x, y);
+      // Jitter position so the grid never reads as a lattice.
+      const px = x + (seed % step) - step / 2;
+      const py = y + ((seed >> 3) % step) - step / 2;
+      if (isBlocked(px, py)) {
+        continue;
+      }
+
+      // Large, irregular overgrowth blobs (with natural clearings between them)
+      // plus extra overgrowth toward the extreme map edges. The high threshold
+      // keeps dense zones selective rather than uniform.
+      const over = valueNoise(px / 240, py / 240, 2);
+      const edgeDist = Math.min(px, WORLD_WIDTH - px, py, WORLD_HEIGHT - py);
+      const edgeOver = edgeDist < 150 ? 1 - edgeDist / 150 : 0;
+      const dense = over + edgeOver * 0.55 > 0.8;
+
+      const base = grassField(Math.floor(px / 24), Math.floor(py / 24));
+      const accept = dense ? 0.95 : Math.min(0.6, base * 0.55 + 0.12);
+      if (((seed >> 6) & 0xff) / 255 > accept) {
+        continue;
+      }
+
+      placeTuft(px, py, seed, dense);
+
+      // Dense zones pack extra overlapping tufts close together (not larger
+      // sprites) for a compact, cramped overgrown read.
+      if (dense) {
+        const extra = 2 + ((seed >> 9) % 3);
+        for (let i = 0; i < extra; i += 1) {
+          const s = hash(x + i * 7 + 1, y + i * 13 + 3);
+          const ox = px + ((s % 20) - 10);
+          const oy = py + (((s >> 4) % 14) - 7);
+          if (isBlocked(ox, oy)) {
+            continue;
+          }
+          placeTuft(ox, oy, s, true);
+        }
+      }
+    }
+  }
+  return placed;
+}
+
+// Continuous perimeter garden — ONE single terracotta planter that traces the
+// plaza's land-facing outline (north, west and south edges plus the NW/SW corner
+// arcs), set slightly INSIDE the paving. The planter is a single stroked band with
+// rounded joins (proper continuous corners, no pot shapes or seams), split into
+// runs only where a dirt path enters the plaza. The river/bridge-facing east side
+// is left unplanted. Foliage sprites are packed densely along the same runs so the
+// planting reads as one connected garden. Low and decorative — no collision added.
+const PLAZA_PLANTER_INSET = 8; // band centreline; outer edge ~1.5px inside footprint
+const PLAZA_PLANTER_WIDTH = 16; // substantial band so the foliage reads clearly
+
+// Ordered centreline points of the FULL closed land-facing outline (all four edges
+// and every corner, including the NE corner and the east side up to the bridge).
+// Inset inward by PLAZA_PLANTER_INSET. Entrances (dirt paths + bridge) are opened
+// later by plazaPlanterRuns via the distanceFromPath test.
+function plazaPlanterOutline(): Point[] {
+  const d = PLAZA_PLANTER_INSET;
+  const left = PLAZA_MIN_X + d;
+  const right = PLAZA_MAX_X - d;
+  const top = PLAZA_MIN_Y + d;
+  const bottom = PLAZA_MAX_Y - d;
+  const rNW = Math.max(4, PLAZA_R_NW - d);
+  const rNE = Math.max(4, PLAZA_R_NE - d);
+  const rSW = Math.max(4, PLAZA_R_SW - d);
+  const rSE = Math.max(0, PLAZA_R_SE - d); // 0 -> sharp SE corner
+  const pts: Point[] = [];
+  const push = (x: number, y: number): void => {
+    pts.push({ x, y });
+  };
+  // Top edge: east -> west.
+  const topStartX = right - rNE;
+  const topEndX = left + rNW;
+  const topSteps = Math.max(1, Math.round((topStartX - topEndX) / 8));
+  for (let i = 0; i <= topSteps; i += 1) {
+    push(topStartX + (topEndX - topStartX) * (i / topSteps), top);
+  }
+  // NW corner arc: 270deg -> 180deg.
+  const nwCx = left + rNW;
+  const nwCy = top + rNW;
+  for (let i = 1; i <= 6; i += 1) {
+    const a = ((270 - (90 * i) / 6) * Math.PI) / 180;
+    push(nwCx + Math.cos(a) * rNW, nwCy + Math.sin(a) * rNW);
+  }
+  // West edge: north -> south.
+  const leftStartY = top + rNW;
+  const leftEndY = bottom - rSW;
+  const leftSteps = Math.max(1, Math.round((leftEndY - leftStartY) / 8));
+  for (let i = 1; i <= leftSteps; i += 1) {
+    push(left, leftStartY + (leftEndY - leftStartY) * (i / leftSteps));
+  }
+  // SW corner arc: 180deg -> 90deg.
+  const swCx = left + rSW;
+  const swCy = bottom - rSW;
+  for (let i = 1; i <= 8; i += 1) {
+    const a = ((180 - (90 * i) / 8) * Math.PI) / 180;
+    push(swCx + Math.cos(a) * rSW, swCy + Math.sin(a) * rSW);
+  }
+  // Bottom edge: west -> east.
+  const botStartX = left + rSW;
+  const botEndX = right - rSE;
+  const botSteps = Math.max(1, Math.round((botEndX - botStartX) / 8));
+  for (let i = 1; i <= botSteps; i += 1) {
+    push(botStartX + (botEndX - botStartX) * (i / botSteps), bottom);
+  }
+  // SE corner arc: 90deg -> 0deg (rSE may be 0 -> a single sharp point).
+  if (rSE > 0) {
+    const seCx = right - rSE;
+    const seCy = bottom - rSE;
+    for (let i = 1; i <= 6; i += 1) {
+      const a = ((90 - (90 * i) / 6) * Math.PI) / 180;
+      push(seCx + Math.cos(a) * rSE, seCy + Math.sin(a) * rSE);
+    }
+  }
+  // East edge: south -> north (covers the NE corner approach and the bridge side).
+  const rightStartY = bottom - rSE;
+  const rightEndY = top + rNE;
+  const rightSteps = Math.max(1, Math.round((rightStartY - rightEndY) / 8));
+  for (let i = 1; i <= rightSteps; i += 1) {
+    push(right, rightStartY + (rightEndY - rightStartY) * (i / rightSteps));
+  }
+  // NE corner arc: 0deg -> -90deg (back up to the top edge start).
+  const neCx = right - rNE;
+  const neCy = top + rNE;
+  for (let i = 1; i <= 6; i += 1) {
+    const a = ((0 - (90 * i) / 6) * Math.PI) / 180;
+    push(neCx + Math.cos(a) * rNE, neCy + Math.sin(a) * rNE);
+  }
+  return pts;
+}
+
+// Split the outline into continuous runs, breaking wherever a dirt path enters.
+function plazaPlanterRuns(): Point[][] {
+  const runs: Point[][] = [];
+  let current: Point[] = [];
+  for (const p of plazaPlanterOutline()) {
+    if (distanceFromPath(p) < 26) {
+      if (current.length > 1) runs.push(current);
+      current = [];
+    } else {
+      current.push(p);
+    }
+  }
+  if (current.length > 1) runs.push(current);
+  return runs;
+}
+
+// Paint the continuous orange planter (with a recessed soil interior) into the
+// static ground texture. The raised plants are separate sprites (addPlazaPerimeterGarden)
+// that grow up out of this planter, so no flat green is painted here.
+function paintPlazaPlanter(context: CanvasRenderingContext2D): void {
+  const runs = plazaPlanterRuns();
+  if (runs.length === 0) {
+    return;
+  }
+  const w = PLAZA_PLANTER_WIDTH;
+  const grad = context.createLinearGradient(0, PLAZA_MIN_Y, 0, PLAZA_MAX_Y);
+  grad.addColorStop(0, "#d98a5e"); // lit top
+  grad.addColorStop(1, "#8f4a2e"); // shaded base
+  context.lineJoin = "round";
+  context.lineCap = "round";
+  for (const run of runs) {
+    const trace = (): void => {
+      context.beginPath();
+      context.moveTo(run[0]!.x, run[0]!.y);
+      for (let i = 1; i < run.length; i += 1) {
+        context.lineTo(run[i]!.x, run[i]!.y);
+      }
+    };
+    // 1. Dark outer contour.
+    trace();
+    context.lineWidth = w + 2;
+    context.strokeStyle = "#3a2a22";
+    context.stroke();
+    // 2. Terracotta body (directional top-lit gradient).
+    trace();
+    context.lineWidth = w;
+    context.strokeStyle = grad;
+    context.stroke();
+    // 3. Recessed soil interior (the raised plants grow out of this).
+    trace();
+    context.lineWidth = w - 5;
+    context.strokeStyle = "#4a3524";
+    context.stroke();
+  }
+}
+
+// Resample a polyline to evenly spaced points (by arc length) so planting density
+// is identical on straight edges and around the rounded corners. The raw outline
+// samples corners far more sparsely than straights, which previously left corners
+// underfilled; resampling fixes that.
+function resampleRun(run: readonly Point[], step: number): Point[] {
+  if (run.length === 0) {
+    return [];
+  }
+  const out: Point[] = [run[0]!];
+  let dist = 0;
+  for (let i = 1; i < run.length; i += 1) {
+    const a = run[i - 1]!;
+    const b = run[i]!;
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen <= 0) {
+      continue;
+    }
+    let pos = 0;
+    for (;;) {
+      const remaining = step - dist;
+      const avail = segLen - pos;
+      if (avail < remaining) {
+        dist += avail;
+        break;
+      }
+      pos += remaining;
+      const t = pos / segLen;
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      dist = 0;
+    }
+  }
+  return out;
+}
+
+// Place dense, raised ornamental plants (oak-style sprites) along the planter runs
+// so their overlapping leaf masses merge into one continuous, dimensional garden.
+// A low filler layer merges the lower bodies and hides the soil; curved sections
+// get extra clusters so corners are especially lush. No collision is added.
+function addPlazaPerimeterGarden(scene: Phaser.Scene): void {
+  const large = ["mossvale-garden-plant-a", "mossvale-garden-plant-b", "mossvale-garden-plant-c"];
+  const fillerKey = "mossvale-garden-filler";
+  if (!scene.textures.exists(large[0]!) || !scene.textures.exists(fillerKey)) {
+    return;
+  }
+  const STEP = 12; // even spacing (px) between tall plants, straights and corners alike
+  let i = 0;
+
+  const placeFiller = (x: number, y: number, seed: number): void => {
+    const s = hash(seed * 53 + 7, seed * 29 + 3);
+    const img = scene.add.image(x, y, fillerKey).setOrigin(0.5, 0.9).setDepth(y);
+    if ((s & 1) === 1) {
+      img.setFlipX(true);
+    }
+    img.setScale(0.85 + (s % 5) * 0.05);
+  };
+
+  for (const run of plazaPlanterRuns()) {
+    const samples = resampleRun(run, STEP);
+    for (let j = 0; j < samples.length; j += 1) {
+      const p = samples[j]!;
+      i += 1;
+      const s = hash(i * 37 + 11, i * 19 + 5);
+      const key = large[s % large.length] ?? large[0]!;
+      // Occasional taller "accent" plants break the uniform top line so the garden
+      // reads as organic rather than a row of equal spheres.
+      const accent = s % 7 === 0;
+      const rise = ((s >> 3) % 4) + (accent ? 4 : 0); // 0..3px, +4 on accents
+      const img = scene.add.image(p.x, p.y - rise, key).setOrigin(0.5, 0.92).setDepth(p.y);
+      if ((s & 1) === 1) {
+        img.setFlipX(true);
+      }
+      img.setScale(0.8 + (s % 7) * 0.04 + (accent ? 0.06 : 0)); // 0.80..1.10
+
+      const prev = samples[j - 1];
+      const next = samples[j + 1];
+
+      // Connecting filler midway to the next plant merges lower bodies + covers soil.
+      if (next) {
+        placeFiller((p.x + next.x) / 2, (p.y + next.y) / 2 + 2, i);
+      }
+
+      // Extra lushness where the run curves (corners): flanking fillers that follow
+      // the curve and bridge the straight sections into the corner seamlessly.
+      if (prev && next) {
+        const d1x = p.x - prev.x;
+        const d1y = p.y - prev.y;
+        const d2x = next.x - p.x;
+        const d2y = next.y - p.y;
+        const cross = Math.abs(d1x * d2y - d1y * d2x);
+        if (cross > 6) {
+          const len = Math.hypot(d2x, d2y) || 1;
+          const nx = -d2y / len;
+          const ny = d2x / len;
+          placeFiller(p.x + nx * 5, p.y + ny * 5 + 2, i + 101);
+          placeFiller(p.x - nx * 5, p.y - ny * 5 + 2, i + 211);
+        }
+      }
+    }
+  }
+}
+
+// Dense green fringe hugging the OUTSIDE of the plaza paving. Reuses the same
+// vegetation pools and the strict isGroundBlocked test (so it never touches
+// stone, dirt paths, water, the bridge, the Copper Ladle deck or object/entry
+// points), and is deliberately kept off the river/bridge-facing east side. The
+// result is a lush, irregular, corner-weighted boundary — never a uniform hedge.
+const PLAZA_FRINGE_BAND = 56;
+function addPlazaPerimeterVegetation(
+  scene: Phaser.Scene,
+  exclusions: readonly Point[],
+): Phaser.GameObjects.Image[] {
+  const placed: Phaser.GameObjects.Image[] = [];
+  const step = 16;
+  const minX = PLAZA_MIN_X - PLAZA_FRINGE_BAND;
+  const maxX = PLAZA_MAX_X + PLAZA_FRINGE_BAND;
+  const minY = PLAZA_MIN_Y - PLAZA_FRINGE_BAND;
+  const maxY = PLAZA_MAX_Y + PLAZA_FRINGE_BAND;
+  // Plaza corners, used to thicken the planting where two edges meet.
+  const corners: readonly Point[] = [
+    { x: PLAZA_MIN_X, y: PLAZA_MIN_Y },
+    { x: PLAZA_MAX_X, y: PLAZA_MIN_Y },
+    { x: PLAZA_MIN_X, y: PLAZA_MAX_Y },
+    { x: PLAZA_MAX_X, y: PLAZA_MAX_Y },
+  ];
+
+  // Low tuft / leafy ground cover (the dense front of the strip). Slender grass
+  // and elongated leaf shapes only — no bulky rounded bushes.
+  const placeTuft = (px: number, py: number, seed: number): void => {
+    const key = VEGETATION_DENSE[(seed >> 12) % VEGETATION_DENSE.length] ?? VEGETATION_DENSE[0]!;
+    const scale = 0.82 + ((seed >> 16) % 26) / 100;
+    const tuft = scene.add
+      .image(px, py, key)
+      .setOrigin(0.5, 1)
+      .setScale(scale)
+      .setAlpha(0.92)
+      .setDepth(py);
+    placed.push(tuft);
+  };
+  const isFree = (px: number, py: number): boolean =>
+    !isPlazaTile(px, py) && px <= PLAZA_MAX_X - 2 && !isGroundBlocked(px, py, exclusions);
+
+  for (let y = minY; y <= maxY; y += step) {
+    for (let x = minX; x <= maxX; x += step) {
+      const seed = hash(x, y);
+      const px = x + (seed % step) - step / 2;
+      const py = y + ((seed >> 3) % step) - step / 2;
+
+      // Must sit on grass just OUTSIDE the paving, never on the stone.
+      if (isPlazaTile(px, py)) {
+        continue;
+      }
+      const dx = Math.max(PLAZA_MIN_X - px, 0, px - PLAZA_MAX_X);
+      const dy = Math.max(PLAZA_MIN_Y - py, 0, py - PLAZA_MAX_Y);
+      const outside = Math.max(dx, dy);
+      if (outside <= 2 || outside > PLAZA_FRINGE_BAND) {
+        continue;
+      }
+      // Keep the river-facing / bridge-facing east side completely free.
+      if (px > PLAZA_MAX_X - 2) {
+        continue;
+      }
+      if (!isFree(px, py)) {
+        continue;
+      }
+
+      // Thicken planting near the corners for a lush, natural read.
+      let nearCorner = false;
+      for (const corner of corners) {
+        const cdx = px - corner.x;
+        const cdy = py - corner.y;
+        if (cdx * cdx + cdy * cdy < 96 * 96) {
+          nearCorner = true;
+          break;
+        }
+      }
+      // Near-continuous coverage: almost every free candidate is planted.
+      const accept = nearCorner ? 1 : 0.92;
+      if (((seed >> 6) & 0xff) / 255 > accept) {
+        continue;
+      }
+      placeTuft(px, py, seed);
+
+      // Overlapping companions knit the slender tufts into one continuous,
+      // lawn-like green mass (no bulky rounded bushes).
+      const extra = (nearCorner ? 4 : 3) + ((seed >> 9) % 2);
+      for (let i = 0; i < extra; i += 1) {
+        const s = hash(x + i * 7 + 1, y + i * 13 + 3);
+        const ox = px + ((s % 20) - 10);
+        const oy = py + (((s >> 4) % 14) - 7);
+        if (isFree(ox, oy)) {
+          placeTuft(ox, oy, s);
+        }
+      }
+    }
+  }
+  return placed;
+}
+
 function addPackTree(
   scene: Phaser.Scene,
   blockers: Phaser.Physics.Arcade.StaticGroup,
@@ -977,18 +1539,18 @@ function addLantern(
   y: number,
 ): void {
   const lantern = scene.add.image(x, y, "mossvale-lantern");
-  lantern.setOrigin(0.5, 0.925);
+  lantern.setOrigin(0.5, 0.94);
   lantern.setDepth(y);
   const light = scene.add
-    .image(x, y - 26, "mossvale-lantern-light")
+    .image(x, y - 40, "mossvale-lantern-light")
     .setDepth(y + 1)
-    .setAlpha(0.68);
+    .setAlpha(0.62);
   motion.addSway(light, {
     phase: motionPhase(x, y),
     frequency: 2.2,
     amplitudeY: 0.4,
-    alphaMin: 0.48,
-    alphaMax: 0.78,
+    alphaMin: 0.46,
+    alphaMax: 0.72,
   });
   addObstacle(scene, blockers, x, y - 3, 8, 7);
 }
@@ -1168,19 +1730,32 @@ function addGroundProps(
     }
   });
 
-  [
+  // Eight plaza lanterns set just inside the paving edges, near (but not on) the
+  // corners, in a symmetric arrangement about the fountain centre (1264, 862):
+  // a north/south pair inset from the top and bottom edges, and a west/east pair
+  // inset from the left and right edges. All are kept out of the path mouths
+  // (west y791-845; south forks x927-981 and x1153-1207), the building fronts,
+  // the stalls and the fountain, so the lamps frame and light the square.
+  const plazaLampPositions = [
+    [1120, 716], // north pair (inset from the top edge)
+    [1408, 716],
+    [908, 770], // west pair (inset from the left edge, clear of the path mouth)
+    [908, 922],
+    [1120, 980], // south pair (inset from the bottom edge, clear of the forks)
+    [1408, 980],
+    [1620, 770], // east pair (inset from the right edge, away from the bridge)
+    [1620, 922],
+  ] as const;
+  // Lamps beyond the plaza (homestead, east camp, residential quarter) keep the
+  // wider world lit using the same redesigned lantern.
+  const outerLampPositions = [
     [418, 416],
-    [930, 780],
-    [1110, 780],
-    [1220, 780],
-    [1380, 780],
-    [1465, 815],
-    [1685, 860],
     [1980, 860],
     [1305, 1335],
     [965, 1365],
     [560, 1265],
-  ].forEach(([x, y]) => {
+  ] as const;
+  [...plazaLampPositions, ...outerLampPositions].forEach(([x, y]) => {
     if (x !== undefined && y !== undefined) {
       addLantern(scene, blockers, motion, x, y);
     }
@@ -1443,30 +2018,70 @@ function addGatherableResources(
   });
 }
 
-function addFireflies(scene: Phaser.Scene, motion: EnvironmentMotion): void {
-  const positions = [
-    [190, 310],
-    [820, 420],
-    [1180, 620],
-    [1360, 1180],
-    [660, 1180],
-  ] as const;
+function addFireflies(
+  scene: Phaser.Scene,
+  motion: EnvironmentMotion,
+  exclusions: readonly Point[],
+): FireflyGlow[] {
+  // A small fixed pool of reusable sprites (created once, never per-frame) that
+  // drift via the existing EnvironmentMotion sway system: gentle irregular
+  // motion, vertical bob, brightness pulse and fade, all per-instance phased.
+  // Each insect also gets a soft additive glow ABOVE the night tint so it reads
+  // as a tiny living light against the dark; the glow follows the body and is
+  // faded by the scene's light level (invisible by day).
+  const maxFireflies = 150;
+  const step = 96;
+  const glows: FireflyGlow[] = [];
+  let count = 0;
 
-  positions.forEach(([x, y], index) => {
-    const firefly = scene.add
-      .image(x, y, "mossvale-firefly")
-      .setOrigin(0.5)
-      .setDepth(y - 2)
-      .setAlpha(0.2);
-    motion.addSway(firefly, {
-      phase: motionPhase(x, y) + index,
-      frequency: 0.75 + index * 0.06,
-      amplitudeX: 8,
-      amplitudeY: 4,
-      alphaMin: 0.14,
-      alphaMax: 0.58,
-    });
-  });
+  for (let y = step; y < WORLD_HEIGHT && count < maxFireflies; y += step) {
+    for (let x = step; x < WORLD_WIDTH && count < maxFireflies; x += step) {
+      const seed = hash(x * 5 + 1, y * 3 + 7);
+      const px = x + (seed % step) - step / 2;
+      const py = y + ((seed >> 3) % step) - step / 2;
+      // Only above open grassy areas: never water, paths, bridge, buildings,
+      // the Copper Ladle, or object/interaction points.
+      if (isGroundBlocked(px, py, exclusions)) {
+        continue;
+      }
+
+      // Density varies with the environment: more in lush/overgrown patches,
+      // fewer in ordinary open grassland. Never uniformly populated.
+      const lush = valueNoise(px / 240, py / 240, 2);
+      const base = grassField(Math.floor(px / 24), Math.floor(py / 24));
+      const accept = 0.18 + base * 0.35 + (lush > 0.6 ? (lush - 0.6) * 0.9 : 0);
+      if (((seed >> 6) & 0xff) / 255 > accept) {
+        continue;
+      }
+
+      const scale = 0.8 + ((seed >> 16) % 45) / 100;
+      const firefly = scene.add
+        .image(px, py - 8, "mossvale-firefly")
+        .setOrigin(0.5)
+        .setScale(scale)
+        .setDepth(py)
+        .setAlpha(0.2);
+      const phase = ((seed >> 2) % 628) / 100;
+      motion.addSway(firefly, {
+        phase,
+        frequency: 0.5 + ((seed >> 8) % 55) / 100,
+        amplitudeX: 7 + ((seed >> 12) % 9),
+        amplitudeY: 3 + ((seed >> 18) % 5),
+        alphaMin: 0.1,
+        alphaMax: 0.5 + ((seed >> 22) % 25) / 100,
+      });
+      // Soft additive halo above the night tint; follows the body, faded by day.
+      const glow = scene.add
+        .image(px, py - 8, "mossvale-light-pool")
+        .setScale(0.34 + (scale - 0.8) * 0.3)
+        .setDepth(9401)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(0);
+      glows.push({ body: firefly, glow, phase });
+      count += 1;
+    }
+  }
+  return glows;
 }
 
 function addCottageAndGarden(
@@ -1714,12 +2329,12 @@ function addTownDistricts(
     ? "pack-hotel"
     : "mossvale-tavern";
   const hotel = scene.add
-    .image(1300, 775, hotelTex)
+    .image(1500, 775, hotelTex)
     .setOrigin(0.5, 1)
     .setDepth(756);
   addObstacle(scene, blockers, hotel.x, 728, 192, 76);
   scene.add
-    .text(1300, 780, "BRIARWOOD INN", {
+    .text(1500, 780, "BRIARWOOD INN", {
       color: "#f5dfb2",
       fontFamily: "Georgia, serif",
       fontSize: "8px",
@@ -1731,15 +2346,17 @@ function addTownDistricts(
     .setOrigin(0.5)
     .setDepth(792);
 
-  // 3. Town Plaza Fountain (center of Town Square) & Town Noticeboard
-  const fountainTex = scene.textures.exists("pack-town-fountain")
-    ? "pack-town-fountain"
-    : "mossvale-town-well";
+  // 3. Town Plaza Fountain — the central landmark: a handcrafted medieval stone
+  // fountain with a two-tier basin and gently animated flowing water. Positioned
+  // at the heart of the square, clear of the path mouths and the noticeboard.
   const well = scene.add
-    .image(1160, 900, fountainTex)
-    .setOrigin(0.5, 0.82)
-    .setDepth(900);
-  addObstacle(scene, blockers, well.x, well.y - 8, 46, 26);
+    .sprite(1264, 862, "mossvale-fountain")
+    .setOrigin(0.5, 0.92)
+    .setDepth(862);
+  if (scene.anims.exists("mossvale-fountain-flow")) {
+    well.play("mossvale-fountain-flow");
+  }
+  addObstacle(scene, blockers, well.x, well.y - 14, 70, 30);
 
   const townBoardPos = { x: 980, y: 860 };
   scene.add
@@ -1803,20 +2420,19 @@ function addTownDistricts(
     .setOrigin(0.5)
     .setDepth(1326);
 
-  // 8. Pixel Crawler Benches & Flowerboxes
+  // 8. Seating — crafted benches. The four old north-row plaza chairs are
+  // removed; seating now sits in a symmetric arc framing the central fountain,
+  // pulled inward from the corners. Positions are mirrored about the fountain
+  // centre (1264, 862) so the square reads as one composed space.
   const benchTex = scene.textures.exists("pack-wooden-bench")
     ? "pack-wooden-bench"
     : "mossvale-bench";
-  const benches = [
-    [945, 798],
-    [1095, 798],
-    [1240, 798],
-    [1360, 798],
+  const residentialBenches = [
     [1360, 1352],
     [1085, 1365],
     [410, 1312],
   ] as const;
-  benches.forEach(([bx, by]) => {
+  residentialBenches.forEach(([bx, by]) => {
     scene.add
       .image(bx, by, benchTex)
       .setOrigin(0.5, 0.85)
@@ -1824,15 +2440,36 @@ function addTownDistricts(
       .setDepth(by);
     addObstacle(scene, blockers, bx, by - 5, 42, 14);
   });
+  // Plaza seating: four identical (never mirrored) benches, pulled inward to
+  // frame the fountain. The artwork keeps one consistent orientation everywhere;
+  // placement alone makes them read naturally.
+  const plazaSeating = [
+    [1168, 800], // north-west of fountain
+    [1360, 800], // north-east of fountain
+    [1168, 924], // south-west of fountain
+    [1360, 924], // south-east of fountain
+  ] as const;
+  plazaSeating.forEach(([bx, by]) => {
+    scene.add
+      .image(bx, by, "mossvale-bench")
+      .setOrigin(0.5, 0.85)
+      .setDepth(by);
+    addObstacle(scene, blockers, bx, by - 5, 56, 12);
+  });
+
+  // The orange planter is painted into the ground texture (paintPlazaPlanter);
+  // the raised ornamental plants that grow out of it are placed here as sprites.
+  addPlazaPerimeterGarden(scene);
 
   if (scene.textures.exists("pack-flowerbox")) {
+    // Flowerboxes are placed only at the residential plots. The two boxes that
+    // used to flank the Briarwood Inn's OLD position (x~1300, y775) were removed
+    // with the inn's move — they read as floating rectangular leftovers.
     const boxes = [
       [1322, 1310],
       [1398, 1310],
       [982, 1340],
       [372, 1270],
-      [1240, 775],
-      [1360, 775],
     ] as const;
     boxes.forEach(([fx, fy]) => {
       scene.add
@@ -2205,31 +2842,64 @@ export function createMossvaleWorld(scene: Phaser.Scene): WorldProps {
   const ancientWaystone = addSunkenRuins(scene, blockers);
   const supplyCaches = addSupplyCaches(scene, blockers);
   const gatherableResources = addGatherableResources(scene);
+
+  // Plant vegetation last so it can exclude real object/interaction locations.
+  const vegetationExclusions: Point[] = [
+    { x: 428, y: 420 }, // cottage door
+    townDistricts.townBoard,
+    townDistricts.barbecueGrill,
+    townDistricts.crookedLanternDoor,
+    workshopStations.workbench,
+    workshopStations.weaponRack,
+    { x: ancientWaystone.x, y: ancientWaystone.y },
+    ...gatherableResources.map((resource) => resource.position),
+    ...supplyCaches.map((cache) => cache.position),
+  ];
+  const vegetation = addGroundVegetation(scene, vegetationExclusions);
+  // Lush green fringe hugging the outside of the plaza paving.
+  const plazaFringe = addPlazaPerimeterVegetation(scene, vegetationExclusions);
+
   addWaterRibbons(scene, motion);
-  addFireflies(scene, motion);
+  const fireflyGlows = addFireflies(scene, motion, vegetationExclusions);
   const bridgeVisual = addBridge(scene);
 
-  // Warm ambient lantern & campfire halos that brighten at dusk/night
-  const glowCoords = [
-    [1020, 740, 4.2],
-    [1300, 740, 4.4],
-    [930, 760, 2.2],
-    [1110, 760, 2.2],
-    [1220, 760, 2.2],
-    [1380, 760, 2.2],
-    [698, 1288, 3.0],
-    [1360, 1280, 2.4],
-    [1020, 1310, 2.4],
-    [2140, 865, 3.2],
-    [1685, 840, 2.2],
-    [1980, 840, 2.2],
+  // Warm pools of light that brighten at dusk/night. Rendered with additive blend
+  // ABOVE the night tint (depth 9401 > 9400) so lamps and the campfire genuinely
+  // illuminate the darkened ground, paving and foliage around them. Centres sit at
+  // each source's ground position; scale sets the pool radius. Inhabited areas get
+  // more/warmer light, wilderness stays dark.
+  const lightSources = [
+    // Plaza lamps (ground-centred pools).
+    [1120, 716, 1.5],
+    [1408, 716, 1.5],
+    [908, 770, 1.5],
+    [908, 922, 1.5],
+    [1120, 980, 1.5],
+    [1408, 980, 1.5],
+    [1620, 770, 1.5],
+    [1620, 922, 1.5],
+    // Outer lamps (homestead, east camp, residential quarter).
+    [418, 416, 1.5],
+    [1980, 860, 1.6],
+    [1305, 1335, 1.5],
+    [965, 1365, 1.5],
+    [560, 1265, 1.5],
+    // Warm inhabited fronts: Copper Ladle patio, stalls, residential plots.
+    [1020, 740, 2.2],
+    [1500, 740, 2.2],
+    [698, 1288, 1.9],
+    [1360, 1280, 1.8],
+    [1020, 1310, 1.8],
+    // Campfire: the strongest, warmest source in the wilderness.
+    [2140, 865, 2.4],
   ] as const;
-  const nightGlows = glowCoords.map(([gx, gy, scale]) =>
+  const lightPools = lightSources.map(([gx, gy, scale]) =>
     scene.add
-      .image(gx, gy, "mossvale-lantern-light")
+      .image(gx, gy, "mossvale-light-pool")
       .setScale(scale)
       .setAlpha(0)
-      .setDepth(9390),
+      .setDepth(9401)
+      .setBlendMode(Phaser.BlendModes.ADD),
   );
 
   motion.update(0);
@@ -2238,6 +2908,7 @@ export function createMossvaleWorld(scene: Phaser.Scene): WorldProps {
     blockers,
     motion,
     curiosityStone,
+    vegetation: [...vegetation, ...plazaFringe],
     gardenVisual: cottageProps.gardenVisual,
     signVisual: cottageProps.signVisual,
     bridgeVisual,
@@ -2257,7 +2928,8 @@ export function createMossvaleWorld(scene: Phaser.Scene): WorldProps {
     eastPassExit: { x: 2810, y: 520 },
     westPassExit: { x: 150, y: 420 },
     enemySpawns: ENEMY_SPAWNS,
-    nightGlows,
+    lightPools,
+    fireflyGlows,
     width: WORLD_WIDTH,
     height: WORLD_HEIGHT,
   };

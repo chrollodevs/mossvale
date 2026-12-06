@@ -343,6 +343,10 @@ const LOWHARBOR_WAVES_URL = `${BASE_AUDIO_URL}audio/ambient/lowharbor-waves.mp3`
 const LOWHARBOR_SEAGULLS_URL = `${BASE_AUDIO_URL}audio/ambient/lowharbor-seagulls.mp3`;
 const LOWHARBOR_BELL_URL = `${BASE_AUDIO_URL}audio/sfx/lowharbor-bell.mp3`;
 const GALE_THUNDER_URL = `${BASE_AUDIO_URL}audio/sfx/gale-thunder.mp3`;
+// Natural rain ambience (looping WAV). Replaces the old procedural noise; kept
+// deliberately quiet so it sits under music, dialogue and combat.
+const RAIN_AMBIENCE_URL = `${BASE_AUDIO_URL}audio/ambient/rain-ambience.wav`;
+const RAIN_AMBIENCE_LEVEL = 0.2; // max gain at full intensity (restrained background)
 const LOWHARBOR_WAVE_LEVEL = 0.42;
 const LOWHARBOR_SEAGULL_LEVEL = 0.2;
 const AMBIENT_FADE_MS = 1200;
@@ -354,6 +358,8 @@ export class GameAudioController {
   private compressor: DynamicsCompressorNode | null = null;
   private rainGain: GainNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
+  private rainBuffer: AudioBuffer | null = null;
+  private rainLoading = false;
   private stepNoiseBuffer: AudioBuffer | null = null;
   private readonly voiceElements = new Map<CharacterVoiceId, HTMLAudioElement>();
   private activeVoice: { id: CharacterVoiceId; audio: HTMLAudioElement } | null = null;
@@ -1166,56 +1172,69 @@ export class GameAudioController {
     }
 
     const active = this.enabled && this.targetRainIntensity > 0.01;
-    if (active && this.rainSource === null) {
+    if (active && this.rainSource === null && !this.rainLoading) {
       this.startRainAmbience(context, masterGain);
     }
 
     if (this.rainGain !== null) {
-      const target = active ? this.targetRainIntensity * 0.45 : 0;
+      const target = active ? this.targetRainIntensity * RAIN_AMBIENCE_LEVEL : 0;
       this.rainGain.gain.setTargetAtTime(target, context.currentTime, 0.35);
     }
   }
 
   private startRainAmbience(context: AudioContext, masterGain: GainNode): void {
-    const sampleRate = context.sampleRate;
-    const length = sampleRate * 4;
-    const buffer = context.createBuffer(1, length, sampleRate);
-    const data = buffer.getChannelData(0);
-
-    let b0 = 0;
-    let b1 = 0;
-    let b2 = 0;
-    for (let i = 0; i < length; i += 1) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.997 * b0 + white * 0.029;
-      b1 = 0.985 * b1 + white * 0.032;
-      b2 = 0.95 * b2 + white * 0.048;
-      data[i] = (b0 + b1 + b2 + white * 0.05) * 0.5;
+    // Already decoded: start the looping source immediately.
+    if (this.rainBuffer !== null) {
+      this.playRainBuffer(context, masterGain, this.rainBuffer);
+      return;
     }
 
+    // First use: fetch + decode the WAV once, then start if rain is still wanted.
+    this.rainLoading = true;
+    void fetch(RAIN_AMBIENCE_URL)
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`Rain ambience request failed (${response.status}).`);
+        }
+        return response.arrayBuffer();
+      })
+      .then((data) => context.decodeAudioData(data))
+      .then((buffer) => {
+        this.rainBuffer = buffer;
+        this.rainLoading = false;
+        if (this.disposed || context.state !== "running") {
+          return;
+        }
+        if (this.enabled && this.targetRainIntensity > 0.01 && this.rainSource === null) {
+          this.playRainBuffer(context, masterGain, buffer);
+        }
+      })
+      .catch((error: unknown) => {
+        this.rainLoading = false;
+        this.reportFailure(error);
+      });
+  }
+
+  private playRainBuffer(context: AudioContext, masterGain: GainNode, buffer: AudioBuffer): void {
+    if (this.rainSource !== null || this.disposed) {
+      return; // never stack a second rain instance
+    }
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
 
-    const highpass = context.createBiquadFilter();
-    highpass.type = "highpass";
-    highpass.frequency.value = 260;
-
-    const lowpass = context.createBiquadFilter();
-    lowpass.type = "lowpass";
-    lowpass.frequency.value = 1400;
-
     const rainGain = context.createGain();
     rainGain.gain.value = 0;
 
-    source.connect(highpass);
-    highpass.connect(lowpass);
-    lowpass.connect(rainGain);
+    source.connect(rainGain);
     rainGain.connect(masterGain);
     source.start();
 
     this.rainSource = source;
     this.rainGain = rainGain;
+    // Apply the current intensity immediately (updateRainGain will keep fading).
+    const target = this.targetRainIntensity * RAIN_AMBIENCE_LEVEL;
+    rainGain.gain.setTargetAtTime(target, context.currentTime, 0.35);
   }
 
   private ensureLowharborAudio(): void {

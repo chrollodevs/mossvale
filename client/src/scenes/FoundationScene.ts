@@ -391,6 +391,7 @@ export class FoundationScene extends Phaser.Scene {
 
     this.movement = new PlayerMovement(this, this.player);
     this.reactiveGrass = new ReactiveGrass(this, 0);
+    this.reactiveGrass.registerPersistentTufts(this.world.vegetation);
     this.soundtrack = new SoundtrackController(MOSSVALE_TRACKS);
 
     const host = this.game.canvas.parentElement;
@@ -628,7 +629,7 @@ export class FoundationScene extends Phaser.Scene {
         {
           position: this.createStoryClueProp(
             "inn-survey-folio",
-            1338,
+            1538,
             804,
             "folio",
           ),
@@ -988,14 +989,20 @@ export class FoundationScene extends Phaser.Scene {
           ? "exploration"
           : "village";
     this.soundtrack.setZone(zone);
-    const glowAlpha =
-      envSnapshot.phase === "Night"
-        ? 0.65
-        : envSnapshot.phase === "Evening"
-          ? 0.38
-          : 0;
-    this.world.nightGlows.forEach((glow) => glow.setAlpha(glowAlpha));
+    // Artificial light reads in proportion to how dark it is (0 by day, 1 at
+    // night). Pools sit above the night tint so they genuinely light the ground.
+    const lightLevel = envSnapshot.lightLevel;
+    const poolAlpha = lightLevel * 0.85;
+    this.world.lightPools.forEach((pool) => pool.setAlpha(poolAlpha));
     this.environmentMotion.update(time);
+    // Fireflies: their soft halos follow the (just-updated) drifting bodies and
+    // pulse gently, only glowing once the world is dark enough to show them.
+    const seconds = time / 1000;
+    this.world.fireflyGlows.forEach(({ body, glow, phase }) => {
+      glow.setPosition(body.x, body.y);
+      const pulse = 0.5 + 0.5 * Math.sin(seconds * 1.7 + phase);
+      glow.setAlpha(lightLevel * (0.35 + pulse * 0.45));
+    });
     this.player.setEquipment(this.combatState.weaponId, this.equippedCapeId);
     this.bridgeKeeper.update();
     this.playerNameplate.update();

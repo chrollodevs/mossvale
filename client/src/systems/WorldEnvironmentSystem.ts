@@ -9,13 +9,54 @@ export interface EnvironmentSnapshot {
   readonly rainIntensity: number;
   readonly tintColor: number;
   readonly tintAlpha: number;
+  // 0 in full day, smoothly rising to 1 in deep night. Drives artificial light
+  // sources (lantern pools, fireflies) without touching the cycle's timing.
+  readonly lightLevel: number;
 }
 
 const MINUTES_PER_DAY = 1440;
-const GAME_MINUTES_PER_REAL_SECOND = 4;
+// World clock rate. Slowed from 4 so both daytime and nighttime last roughly
+// two real minutes longer (the whole cycle runs ~10.7 real minutes instead of
+// 6). Phase boundaries, order and golden-hour clock time are unchanged — only
+// how long each phase lasts in real time. All clients share this rate, so the
+// world clock stays synchronized in multiplayer.
+const GAME_MINUTES_PER_REAL_SECOND = 2.25;
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+function clamp01(t: number): number {
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+function smoothstep(t: number): number {
+  const x = clamp01(t);
+  return x * x * (3 - 2 * x);
+}
+
+// How strongly artificial light (lanterns, fireflies, windows) reads at a given
+// time. 0 in daylight, easing up through dusk/twilight to 1 at night, back to 0
+// at dawn. Uses the SAME minute windows as the tint so the cycle's timing is
+// unchanged — only the look of each phase is affected.
+export function computeLightLevel(minutes: number): number {
+  const m = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  if (m >= 300 && m < 420) {
+    // Dawn: artificial light fades out as the sky warms.
+    return 1 - smoothstep((m - 300) / 120);
+  }
+  if (m >= 420 && m < 1020) {
+    return 0; // full daylight
+  }
+  if (m >= 1020 && m < 1170) {
+    // Dusk: lamps begin to read (golden hour), reaching half strength.
+    return smoothstep((m - 1020) / 150) * 0.5;
+  }
+  if (m >= 1170 && m < 1290) {
+    // Twilight: half -> full as night falls.
+    return 0.5 + smoothstep((m - 1170) / 120) * 0.5;
+  }
+  return 1; // deep night
 }
 
 function lerpColor(c1: number, c2: number, t: number): number {
@@ -57,32 +98,36 @@ export function computeAmbientTint(
   rainIntensity: number,
 ): { readonly color: number; readonly alpha: number } {
   const m = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
-  let color = 0x162544;
+  // Deep, cool indigo night. Kept dark enough to read as night while leaving
+  // silhouettes and the ground legible; local lights punch through this.
+  const NIGHT = 0x0d1a2e;
+  const NIGHT_ALPHA = 0.52;
+  let color = NIGHT;
   let alpha = 0;
 
   if (m >= 300 && m < 420) {
-    // Dawn: night -> warm morning -> clear
+    // Dawn: deep night -> warm morning -> clear
     const t = (m - 300) / 120;
-    color = lerpColor(0x162544, 0xf2b57e, t);
-    alpha = lerp(0.27, 0.045, t);
+    color = lerpColor(NIGHT, 0xf2b57e, t);
+    alpha = lerp(NIGHT_ALPHA, 0.045, t);
   } else if (m >= 420 && m < 1020) {
     // Day: clear
     color = 0xf2b57e;
     alpha = 0;
   } else if (m >= 1020 && m < 1170) {
-    // Dusk: clear -> warm amber
+    // Golden hour / dusk: clear -> rich warm amber-gold (long, warm light).
     const t = (m - 1020) / 150;
-    color = 0xd98045;
-    alpha = lerp(0, 0.17, t);
+    color = lerpColor(0xf2b57e, 0xe0863a, smoothstep(t));
+    alpha = lerp(0, 0.22, t);
   } else if (m >= 1170 && m < 1290) {
-    // Twilight: amber -> night blue
+    // Twilight: amber-gold -> deep night blue
     const t = (m - 1170) / 120;
-    color = lerpColor(0xd98045, 0x162544, t);
-    alpha = lerp(0.17, 0.28, t);
+    color = lerpColor(0xe0863a, NIGHT, smoothstep(t));
+    alpha = lerp(0.22, NIGHT_ALPHA, t);
   } else {
-    // Night: readable cool indigo
-    color = 0x162544;
-    alpha = 0.28;
+    // Night: deep, cool indigo
+    color = NIGHT;
+    alpha = NIGHT_ALPHA;
   }
 
   if (rainIntensity > 0.01) {
@@ -165,6 +210,7 @@ export class WorldEnvironmentSystem {
       rainIntensity: this.rainIntensity,
       tintColor: tint.color,
       tintAlpha: tint.alpha,
+      lightLevel: computeLightLevel(this.timeMinutes),
     };
   }
 

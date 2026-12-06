@@ -15,6 +15,8 @@ const TUFT_TEXTURE_KEY = "reactive-grass-tuft";
 const POOL_SIZE = 24;
 const SPAWN_INTERVAL_MS = 46;
 const MAX_BEND = 0.42;
+const MAX_PERSIST_BEND = 0.5;
+const PERSIST_RADIUS = 44;
 
 function ensureTuftTexture(scene: Phaser.Scene): void {
   if (scene.textures.exists(TUFT_TEXTURE_KEY)) {
@@ -42,6 +44,8 @@ function ensureTuftTexture(scene: Phaser.Scene): void {
  */
 export class ReactiveGrass {
   private readonly blades: GrassBlade[] = [];
+  private readonly persistSprites: Phaser.GameObjects.Image[] = [];
+  private readonly persistRotation: number[] = [];
   private spawnAccumulatorMs = 0;
   private lastX = Number.NaN;
   private lastY = Number.NaN;
@@ -74,6 +78,18 @@ export class ReactiveGrass {
     }
   }
 
+  /**
+   * Register persistent world vegetation so it also bends away from the player
+   * and springs back. Sprites must use a bottom-center origin so rotation reads
+   * as bending from the base. Purely cosmetic and local.
+   */
+  registerPersistentTufts(tufts: readonly Phaser.GameObjects.Image[]): void {
+    for (const sprite of tufts) {
+      this.persistSprites.push(sprite);
+      this.persistRotation.push(0);
+    }
+  }
+
   update(
     delta: number,
     playerX: number,
@@ -84,6 +100,7 @@ export class ReactiveGrass {
   ): void {
     this.updateHeading(playerX, playerY);
     this.updateActiveBlades(delta);
+    this.updatePersistent(delta, playerX, playerY, sprinting);
 
     if (!moving || !onGrass) {
       this.spawnAccumulatorMs = 0;
@@ -99,6 +116,45 @@ export class ReactiveGrass {
 
     this.spawnAccumulatorMs = 0;
     this.spawnBlade(playerX, playerY, sprinting);
+  }
+
+  private updatePersistent(
+    delta: number,
+    playerX: number,
+    playerY: number,
+    sprinting: boolean,
+  ): void {
+    if (this.persistSprites.length === 0) {
+      return;
+    }
+
+    // Exponential smoothing toward the target angle (frame-rate independent).
+    const smoothing = 1 - Math.exp(-delta / 70);
+    const strength = sprinting ? 1.4 : 1;
+
+    for (let i = 0; i < this.persistSprites.length; i += 1) {
+      const sprite = this.persistSprites[i];
+      if (sprite === undefined) {
+        continue;
+      }
+
+      let target = 0;
+      const dx = sprite.x - playerX;
+      const dy = sprite.y - playerY;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < PERSIST_RADIUS) {
+        const falloff = 1 - dist / PERSIST_RADIUS;
+        // Lean away from the player: top tips opposite the player's side.
+        const dir = dx === 0 ? 1 : Math.sign(dx);
+        target = dir * MAX_PERSIST_BEND * falloff * strength;
+      }
+
+      const current = this.persistRotation[i] ?? 0;
+      const next = current + (target - current) * smoothing;
+      this.persistRotation[i] = next;
+      sprite.setRotation(next);
+    }
   }
 
   private updateHeading(playerX: number, playerY: number): void {

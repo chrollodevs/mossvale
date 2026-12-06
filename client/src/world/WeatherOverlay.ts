@@ -31,7 +31,7 @@ export class WeatherOverlay {
     this.rainGfx = scene.add
       .graphics()
       .setScrollFactor(0)
-      .setDepth(9401);
+      .setDepth(9403);
 
     for (let i = 0; i < RAIN_DROP_COUNT; i += 1) {
       this.drops.push({

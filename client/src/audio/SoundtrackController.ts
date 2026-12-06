@@ -18,6 +18,10 @@ export interface MusicTrack {
   readonly src: string;
   readonly zones?: readonly MusicZone[];
   readonly loop?: boolean;
+  // The default track for its zones: played on entering a matching zone and on
+  // returning from higher-priority music, rather than being a random rotation
+  // entry. Other tracks in the zone remain available as alternatives.
+  readonly isDefault?: boolean;
 }
 
 export type SoundtrackStatus = "locked" | "loading" | "playing" | "off" | "error";
@@ -58,6 +62,132 @@ export function createMossvaleTracks(baseUrl: string): readonly MusicTrack[] {
       src: `${baseUrl}audio/music/path-through-the-woods.mp3`,
       zones: ["exploration", "village"],
     },
+    // Calm ambient exploration tracks (Audio/Music). Non-looping so the pool
+    // rotates through them with a clean crossfade and never repeats back-to-back.
+    {
+      id: "sunlight-through-leaves",
+      title: "Sunlight Through Leaves",
+      src: `${baseUrl}audio/music/sunlight-through-leaves.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "gentle-breeze",
+      title: "Gentle Breeze",
+      src: `${baseUrl}audio/music/gentle-breeze.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "wildflowers-by-the-river",
+      title: "Wildflowers By The River",
+      src: `${baseUrl}audio/music/wildflowers-by-the-river.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "golden-gleam",
+      title: "Golden Gleam",
+      src: `${baseUrl}audio/music/golden-gleam.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "evening-harmony",
+      title: "Evening Harmony",
+      src: `${baseUrl}audio/music/evening-harmony.ogg`,
+      zones: ["village", "exploration"],
+      isDefault: true,
+    },
+    {
+      id: "drifting-memories",
+      title: "Drifting Memories",
+      src: `${baseUrl}audio/music/drifting-memories.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "wanderers-tale",
+      title: "Wanderer's Tale",
+      src: `${baseUrl}audio/music/wanderers-tale.ogg`,
+      zones: ["exploration", "village"],
+    },
+    {
+      id: "what-clouds-are-made-of",
+      title: "What Clouds Are Made Of",
+      src: `${baseUrl}audio/music/what-clouds-are-made-of.ogg`,
+      zones: ["village", "exploration"],
+    },
+    // Additional calm pastoral tracks from the Music library. Light, warm and
+    // unobtrusive — they broaden the village/exploration rotation without
+    // disturbing the identity of the core Mossvale themes.
+    {
+      id: "chickens-in-the-meadow",
+      title: "Chickens In The Meadow",
+      src: `${baseUrl}audio/music/chickens-in-the-meadow.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "cuddle-clouds",
+      title: "Cuddle Clouds",
+      src: `${baseUrl}audio/music/cuddle-clouds.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "ducks-in-a-pond",
+      title: "Ducks In A Pond",
+      src: `${baseUrl}audio/music/ducks-in-a-pond.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "fabric-of-life",
+      title: "Fabric Of Life",
+      src: `${baseUrl}audio/music/fabric-of-life.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "far-far-away",
+      title: "Far Far Away",
+      src: `${baseUrl}audio/music/far-far-away.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "floating-dream",
+      title: "Floating Dream",
+      src: `${baseUrl}audio/music/floating-dream.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "forgotten-biomes",
+      title: "Forgotten Biomes",
+      src: `${baseUrl}audio/music/forgotten-biomes.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "pineapple-under-the-sea",
+      title: "Pineapple Under The Sea",
+      src: `${baseUrl}audio/music/pineapple-under-the-sea.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "polar-lights",
+      title: "Polar Lights",
+      src: `${baseUrl}audio/music/polar-lights.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "sheep",
+      title: "Sheep",
+      src: `${baseUrl}audio/music/sheep.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "strange-worlds",
+      title: "Strange Worlds",
+      src: `${baseUrl}audio/music/strange-worlds.ogg`,
+      zones: ["village", "exploration"],
+    },
+    {
+      id: "wind-over-the-trees",
+      title: "Wind Over The Trees",
+      src: `${baseUrl}audio/music/wind-over-the-trees.ogg`,
+      zones: ["village", "exploration"],
+    },
     {
       id: "whispers-of-the-ancient-wood-01",
       title: "Whispers of the Ancient Wood I",
@@ -68,6 +198,12 @@ export function createMossvaleTracks(baseUrl: string): readonly MusicTrack[] {
       id: "whispers-of-the-ancient-wood-02",
       title: "Whispers of the Ancient Wood II",
       src: `${baseUrl}audio/music/whispers-of-the-ancient-wood-02.mp3`,
+      zones: ["mystery"],
+    },
+    {
+      id: "whispering-woods",
+      title: "Whispering Woods",
+      src: `${baseUrl}audio/music/whispering-woods.ogg`,
       zones: ["mystery"],
     },
     {
@@ -171,6 +307,13 @@ export class SoundtrackController {
 
       return audio;
     });
+
+    // Start on the zone's default track (Evening Harmony for Mossvale) so
+    // entering the village plays it without waiting for a rotation step.
+    const defaultIndex = this.findDefaultTrackForZone(this.regionalZone);
+    if (defaultIndex !== null) {
+      this.currentIndex = defaultIndex;
+    }
   }
 
   subscribe(listener: SnapshotListener): () => void {
@@ -231,7 +374,9 @@ export class SoundtrackController {
       return;
     }
 
-    const nextIndex = this.findAvailableTrackForZone(zone, this.currentIndex);
+    const nextIndex =
+      this.findDefaultTrackForZone(zone) ??
+      this.findAvailableTrackForZone(zone, this.currentIndex);
     if (nextIndex !== null && nextIndex !== this.currentIndex) {
       this.selectTrack(nextIndex, true);
     } else {
@@ -280,9 +425,11 @@ export class SoundtrackController {
       !this.failedTracks.has(savedIdx) &&
       (savedTrack.zones === undefined || savedTrack.zones.includes(this.regionalZone));
 
-    const targetIndex = savedValid
-      ? savedIdx
-      : this.findAvailableTrackForZone(this.regionalZone, this.currentIndex);
+    const targetIndex =
+      this.findDefaultTrackForZone(this.regionalZone) ??
+      (savedValid
+        ? savedIdx
+        : this.findAvailableTrackForZone(this.regionalZone, this.currentIndex));
     if (targetIndex !== null && targetIndex !== this.currentIndex) {
       this.selectTrack(targetIndex, true);
     } else {
@@ -519,6 +666,20 @@ export class SoundtrackController {
       nextAudio.currentTime = 0;
     }
     this.playCurrentTrack(true);
+  }
+
+  private findDefaultTrackForZone(zone: MusicZone): number | null {
+    for (let index = 0; index < this.tracks.length; index += 1) {
+      const track = this.tracks[index];
+      if (
+        track?.isDefault &&
+        !this.failedTracks.has(index) &&
+        (track.zones === undefined || track.zones.includes(zone))
+      ) {
+        return index;
+      }
+    }
+    return null;
   }
 
   private findAvailableTrackForZone(zone: MusicZone, fromIndex: number): number | null {

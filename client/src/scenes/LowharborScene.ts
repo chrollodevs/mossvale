@@ -1746,6 +1746,7 @@ export class LowharborScene extends Phaser.Scene {
       rainIntensity: 0.85,
       tintColor: 0x4a0a10,
       tintAlpha: 0.34,
+      lightLevel: 0.6,
     };
     this.storm.update(deltaMs, snapshot);
     if (this.stormElapsed >= this.nextThunderAt) {
